@@ -11,8 +11,8 @@
 [![Licence: GPL 3.0 or later](https://img.shields.io/badge/licence-GPL--3.0--or--later-8D80FF)](LICENSE)
 
 Framaleon shows 30 fps console games at 60 fps. It takes the picture from a capture card, generates a new frame between every
-two frames of the game, and shows the result on your computer. It runs on macOS, and as a preview on Linux and Windows. It also
-works on video files.
+two frames of the game, and shows the result on your computer. It is made for modest hardware: a GTX 1050 Ti from 2016 is enough
+for 1080p. It runs on macOS, and as a preview on Linux and Windows. It also works on video files.
 
 [![Video: GTA VI on an Xbox Series S, 30 fps against 60 fps with Framaleon](https://i.ytimg.com/vi/0-h9qRFQSio/maxresdefault.jpg)](https://youtu.be/0-h9qRFQSio)
 
