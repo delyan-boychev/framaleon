@@ -1,0 +1,59 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Mean motion per 4x4 cell, in 1080p pixels. The bilinear upsampling and the mean are combined into one weighted sum,
+// so each flow pixel is read once.
+layout(local_size_x = 16, local_size_y = 8) in;
+#include "hud_common.glsl"
+
+layout(std430, set = 0, binding = 0) readonly buffer Flow { vec4 flow[]; };   // [netHeight][netWidth]
+layout(set = 0, binding = 12, r16f) uniform writeonly image2D cells;
+layout(push_constant) uniform Params { uint width, height, netWidth, netHeight, cellsWidth, cellsHeight; } p;
+
+const int kTaps = 16;   // enough for a flow of up to 4 times the internal size
+// Per column (0..15) and row (16..23): the first flow pixel, the number of pixels and their weights.
+shared int first_[24], count_[24];
+shared float weight_[24][kTaps];
+
+// The flow pixels under cell c along one axis.
+void span(uint s, uint c, uint size, uint source) {
+    float weight[kTaps];
+    for (int i = 0; i < kTaps; ++i) weight[i] = 0.0;
+    const float scale = float(source) / float(size);
+    const uint pixels = 4u * c < size ? min(size - 4u * c, 4u) : 0u;   // 0: a cell outside the frame
+    int first = 0, count = 1;
+    for (uint k = 0u; k < pixels; ++k) {
+        int at;
+        float w;
+        linearTap(4u * c + k, scale, source, at, w);
+        if (k == 0u) first = at;
+        const int i = min(at - first, kTaps - 2);
+        weight[i] += (1.0 - w) / float(pixels);
+        weight[i + 1] += w / float(pixels);
+        count = i + 2;
+    }
+    first_[s] = first;
+    count_[s] = count;
+    for (int i = 0; i < count; ++i) weight_[s][i] = weight[i];
+}
+
+void main() {
+    const uint slot = gl_LocalInvocationIndex;
+    if (slot < 16u) span(slot, gl_WorkGroupID.x * 16u + slot, p.width, p.netWidth);
+    else if (slot < 24u) span(slot, gl_WorkGroupID.y * 8u + slot - 16u, p.height, p.netHeight);
+    barrier();
+    const uvec2 c = gl_GlobalInvocationID.xy, l = gl_LocalInvocationID.xy;
+    if (c.x >= p.cellsWidth || c.y >= p.cellsHeight) return;
+    const int x0 = first_[l.x], nx = count_[l.x], y0 = first_[16u + l.y], ny = count_[16u + l.y];
+    float sum = 0.0;
+    for (int j = 0; j < ny; ++j) {
+        const uint row = uint(min(y0 + j, int(p.netHeight) - 1)) * p.netWidth;
+        float line = 0.0;
+        for (int i = 0; i < nx; ++i) {
+            const vec4 f = flow[row + uint(min(x0 + i, int(p.netWidth) - 1))];
+            line += weight_[l.x][i] * (length(f.xy) + length(f.zw));
+        }
+        sum += weight_[16u + l.y][j] * line;
+    }
+    imageStore(cells, ivec2(c), vec4(sum * 1080.0 / float(p.netHeight)));
+}

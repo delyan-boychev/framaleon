@@ -1,0 +1,25 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The overlay for RIFE's synthesis at the frame's size: held and still pixels. Not needed at 1080p, where
+// hud_mask.comp writes it.
+layout(local_size_x = 16, local_size_y = 16) in;
+#include "hud_common.glsl"
+#include "hud_warp.glsl"
+
+layout(set = 0, binding = 5) uniform sampler2D old;
+layout(set = 0, binding = 6) uniform sampler2D newest;
+layout(set = 0, binding = 7) uniform sampler2D weight;
+layout(set = 0, binding = 13, r8) uniform writeonly image2D excluded;
+layout(push_constant) uniform Params { uint width, height; } p;
+
+void main() {
+    const ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= int(p.width) || q.y >= int(p.height)) return;
+    float result = ramp(textureLod(weight, (vec2(q) + 0.5) / vec2(p.width, p.height), 0.0).r, 0.05, 0.25);
+    if (result > 0.0) {
+        const float change = maxOf(abs(texelFetch(newest, q, 0).rgb - texelFetch(old, q, 0).rgb));
+        result *= 1.0 - ramp(change * 255.0, 2.0, 6.0);
+    }
+    imageStore(excluded, q, vec4(result));
+}

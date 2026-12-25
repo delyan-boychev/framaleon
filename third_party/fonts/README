@@ -1,0 +1,8 @@
+DejaVu Sans and DejaVu Sans Mono (DejaVu fonts 2.37), copied unchanged from Debian's fonts-dejavu-core 2.37-8
+(/usr/share/fonts/truetype/dejavu). Licence: LICENSE (the Bitstream Vera licence; DejaVu changes are public domain).
+framaleon-live compiles them in (CMake runs Dear ImGui's misc/fonts/binary_to_compressed_c on them at build time),
+so every platform gets the same overlay font.
+
+SHA-256:
+57f73e11f51999432bf7ab22ce55b6f945d5eca1bf824404cfa9ec2e3718c84e  DejaVuSans.ttf
+54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8  DejaVuSansMono.ttf

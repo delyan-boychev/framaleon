@@ -1,0 +1,50 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The elementwise steps of the convolutional GRU. Its two convolutions run in between.
+//   STEP 0: joined = [x, h], with x the normalised input and h the state
+//   STEP 1: h in joined becomes sigmoid(reset) h
+//   STEP 2: h = (1 - z) h + z tanh(candidate), with z = sigmoid(update); added to the activations
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const int STEP = 0;
+
+layout(std430, set = 0, binding = 0) buffer Deep { float deep[]; };        // [24]
+layout(std430, set = 0, binding = 1) buffer State { float state[]; };      // [16]
+layout(std430, set = 0, binding = 2) buffer Joined { float joined[]; };    // [32]
+layout(std430, set = 0, binding = 3) readonly buffer Gates { float gates[]; };           // [32]
+layout(std430, set = 0, binding = 4) readonly buffer Candidate { float candidate[]; };   // [16]
+layout(push_constant) uniform Params { uint cells; } p;
+
+const uint kState = 16u, kPass = 8u;   // c3's first 8 channels pass by the memory
+
+float sigmoid(float x) { return 1.0 / (1.0 + exp(-x)); }
+
+void main() {
+    const uint at = gl_GlobalInvocationID.x;
+    if (at >= p.cells) return;
+    if (STEP == 0) {
+        float x[kState], squares = 0.0;
+        for (uint c = 0u; c < kState; ++c) {
+            x[c] = deep[(kPass + c) * p.cells + at];
+            squares += x[c] * x[c];
+        }
+        const float scale = inversesqrt(squares / float(kState) + 0.01);
+        for (uint c = 0u; c < kState; ++c) {
+            joined[c * p.cells + at] = x[c] * scale;
+            joined[(kState + c) * p.cells + at] = state[c * p.cells + at];
+        }
+    } else if (STEP == 1) {
+        for (uint c = 0u; c < kState; ++c) {
+            const uint i = (kState + c) * p.cells + at;
+            joined[i] = sigmoid(gates[i]) * state[c * p.cells + at];
+        }
+    } else {
+        for (uint c = 0u; c < kState; ++c) {
+            const uint i = c * p.cells + at;
+            const float z = sigmoid(gates[i]);
+            // Clamped because tanh of a large argument is NaN on some drivers.
+            const float h = (1.0 - z) * state[i] + z * tanh(clamp(candidate[i], -20.0, 20.0));
+            state[i] = h;
+            deep[(kPass + c) * p.cells + at] += h;
+        }
+    }
+}

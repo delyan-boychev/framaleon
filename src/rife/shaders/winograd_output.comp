@@ -1,0 +1,50 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// Winograd step 3 of 3: Y = A^T M A for each tile, then LeakyReLU(Y + bias + input).
+layout(local_size_x = 96, local_size_x_id = 0) in;   // 6 x TILES
+layout(constant_id = 1) const uint TILES = 16;
+#include "common.glsl"
+#include "winograd_storage.glsl"
+#include "winograd.glsl"
+
+layout(std430, set = 0, binding = 0) readonly buffer Input { uvec2 source[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Weights { vec4 weights[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Products { STORED products[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Output { uvec2 destination[]; };
+layout(push_constant) uniform Params { uint width, height, tilesX, tilesY, groups, biasBase; } p;
+
+shared vec4 rows_[24u * TILES];   // s[r][j] at (r * 6 + j) * TILES + slot
+
+void main() {
+    const uint tiles = p.tilesX * p.tilesY, t = gl_LocalInvocationIndex;
+    const uint slot = t % TILES, lane = t / TILES, tile = gl_WorkGroupID.x * TILES + slot;
+    const uint group = gl_WorkGroupID.y;
+    if (tile < tiles) {
+        vec4 m[6];
+        [[unroll]] for (uint i = 0u; i < 6u; ++i) {
+            m[i] = fromStored(products[((i * 6u + lane) * p.groups + group) * tiles + tile]);
+        }
+        [[unroll]] for (uint r = 0u; r < 4u; ++r) {
+            vec4 s = vec4(0.0);
+            [[unroll]] for (uint i = 0u; i < 6u; ++i) s += AT[r][i] * m[i];
+            rows_[(r * 6u + lane) * TILES + slot] = s;
+        }
+    }
+    barrier();
+    const uint y = 4u * (tile / p.tilesX) + lane;
+    if (tile < tiles && lane < 4u && y < p.height) {
+        vec4 s[6];
+        [[unroll]] for (uint j = 0u; j < 6u; ++j) s[j] = rows_[(lane * 6u + j) * TILES + slot];
+        const vec4 bias = weights[p.biasBase + group];
+        const uint x0 = 4u * (tile % p.tilesX), plane = p.width * p.height;
+        [[unroll]] for (uint c = 0u; c < 4u; ++c) {
+            const uint x = x0 + c;
+            if (x >= p.width) break;
+            vec4 value = bias;
+            [[unroll]] for (uint j = 0u; j < 6u; ++j) value += AT[c][j] * s[j];
+            const uint pixel = group * plane + y * p.width + x;
+            destination[pixel] = packTexel(leaky(value + unpackTexel(source[pixel])));
+        }
+    }
+}

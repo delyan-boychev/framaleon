@@ -1,0 +1,68 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The input of one block at 1/scale of the network size.
+//   first block:  image0, image1, timestep (7 channels)
+//   later blocks: warped image0, warped image1, timestep, mask, flow / scale (12 channels)
+layout(local_size_x = 16, local_size_y = 16) in;
+#include "common.glsl"
+
+layout(std430, set = 0, binding = 0) readonly buffer Image0 { uvec2 image0[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Image1 { uvec2 image1[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Flow { vec4 flow[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Mask { float mask[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Output { uvec2 blockInput[]; };
+layout(push_constant) uniform Params {
+    uint netWidth, netHeight, width, height, scale, first;
+    float timestep;
+} p;
+
+vec3 pixel0(ivec2 q) { return unpackTexel(image0[q.y * p.netWidth + q.x]).rgb; }
+vec3 pixel1(ivec2 q) { return unpackTexel(image1[q.y * p.netWidth + q.x]).rgb; }
+
+// Bilinear sample at q + offset, clamped to the edge.
+vec3 warp(bool second, ivec2 q, vec2 offset) {
+    vec2 s = vec2(q) + offset;
+    vec2 f = floor(s);
+    vec2 a = s - f;
+    ivec2 limit = ivec2(p.netWidth, p.netHeight) - 1;
+    ivec2 lo = clamp(ivec2(f), ivec2(0), limit), hi = clamp(ivec2(f) + 1, ivec2(0), limit);
+    vec3 c00 = second ? pixel1(lo) : pixel0(lo);
+    vec3 c10 = second ? pixel1(ivec2(hi.x, lo.y)) : pixel0(ivec2(hi.x, lo.y));
+    vec3 c01 = second ? pixel1(ivec2(lo.x, hi.y)) : pixel0(ivec2(lo.x, hi.y));
+    vec3 c11 = second ? pixel1(hi) : pixel0(hi);
+    return mix(mix(c00, c10, a.x), mix(c01, c11, a.x), a.y);
+}
+
+void main() {
+    uvec2 d = gl_GlobalInvocationID.xy;
+    if (d.x >= p.width || d.y >= p.height) return;
+    int x0, y0;
+    float ax, ay;
+    linearTap(d.x, float(p.scale), p.netWidth, x0, ax);
+    linearTap(d.y, float(p.scale), p.netHeight, y0, ay);
+    vec4 e0 = vec4(0.0), e1 = vec4(0.0), e2 = vec4(0.0);
+    for (int j = 0; j < 4; ++j) {
+        ivec2 q = ivec2(min(x0 + (j & 1), int(p.netWidth) - 1), min(y0 + (j >> 1), int(p.netHeight) - 1));
+        float w = ((j & 1) != 0 ? ax : 1.0 - ax) * ((j >> 1) != 0 ? ay : 1.0 - ay);
+        if (w == 0.0) continue;
+        uint i = q.y * p.netWidth + q.x;
+        vec3 c0, c1;
+        if (p.first != 0u) {
+            c0 = pixel0(q);
+            c1 = pixel1(q);
+        } else {
+            vec4 f = flow[i];
+            c0 = warp(false, q, f.xy);
+            c1 = warp(true, q, f.zw);
+            e1.w += w * mask[i];
+            e2 += w * f;
+        }
+        e0 += w * vec4(c0, c1.r);
+        e1.xy += w * c1.gb;
+    }
+    e1.z = p.timestep;
+    uint plane = p.width * p.height, o = d.y * p.width + d.x;
+    blockInput[o] = packTexel(e0);
+    blockInput[plane + o] = packTexel(e1);
+    if (p.first == 0u) blockInput[2u * plane + o] = packTexel(e2 / float(p.scale));
+}

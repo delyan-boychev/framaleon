@@ -1,0 +1,7 @@
+/.mamba/
+/.venv/
+/build/
+/dist/
+/runs/
+__pycache__/
+*.rgba

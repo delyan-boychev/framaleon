@@ -1,0 +1,87 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The network's head: joins the upsampled outputs of c2 and c3 with the pooled features, then two 1x1 convolutions.
+// The result is, per cell, an affine model of the guides (A: guides 0..3, B: disagreement, unused, bias).
+layout(local_size_x = 16, local_size_y = 8) in;
+#include "hud_common.glsl"
+
+layout(std430, set = 0, binding = 0) readonly buffer Deep2 { float c2[]; };          // [24][height1][width1]
+layout(std430, set = 0, binding = 1) readonly buffer Weights { float w[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Pooled { vec4 pooled[]; };     // [4][height][width] vec4s
+layout(std430, set = 0, binding = 3) readonly buffer Deep3 { float c3[]; };          // [24][height2][width2]
+layout(set = 0, binding = 12, rgba32f) uniform writeonly image2D coefficientsA;
+layout(set = 0, binding = 13, rgba32f) uniform writeonly image2D coefficientsB;
+layout(push_constant) uniform Params {
+    uint width, height, width1, height1, width2, height2;
+    uint h1Weights, h1Biases, h2Weights, h2Biases;
+} p;
+
+const int WIDTH = 24, FEATURES = 14, INPUTS = 2 * WIDTH + FEATURES, HIDDEN = 12, HIDDEN4 = HIDDEN / 4, OUTPUTS = 6;
+shared vec4 h1_[INPUTS * HIDDEN4];   // [input][hidden / 4]
+shared vec4 h2_[HIDDEN * 2];         // [hidden][output / 4], zero past OUTPUTS
+
+void main() {
+    for (uint i = gl_LocalInvocationIndex; i < uint(INPUTS * HIDDEN4); i += 128u) {
+        const uint o4 = i % uint(HIDDEN4), ci = i / uint(HIDDEN4);
+        vec4 v;
+        for (uint k = 0u; k < 4u; ++k) v[k] = w[p.h1Weights + (4u * o4 + k) * uint(INPUTS) + ci];
+        h1_[i] = v;
+    }
+    for (uint i = gl_LocalInvocationIndex; i < uint(HIDDEN * 2); i += 128u) {
+        const uint o4 = i % 2u, ci = i / 2u;
+        vec4 v = vec4(0.0);
+        for (uint k = 0u; k < 4u; ++k) {
+            if (4u * o4 + k < uint(OUTPUTS)) v[k] = w[p.h2Weights + (4u * o4 + k) * uint(HIDDEN) + ci];
+        }
+        h2_[i] = v;
+    }
+    barrier();
+    const uvec2 o = gl_GlobalInvocationID.xy;
+    if (o.x >= p.width || o.y >= p.height) return;
+    vec4 acc[HIDDEN4];
+    for (int c = 0; c < HIDDEN4; ++c) {
+        for (int k = 0; k < 4; ++k) acc[c][k] = w[p.h1Biases + uint(4 * c + k)];
+    }
+    const uvec2 size = uvec2(p.width, p.height);
+    {
+        const Taps taps = bilinear(o, size, uvec2(p.width1, p.height1));
+        const uint plane = p.width1 * p.height1;
+        for (int ci = 0; ci < WIDTH; ++ci) {
+            float v = 0.0;
+            for (int j = 0; j < 4; ++j) {
+                v += taps.weight[j] * c2[uint(ci) * plane + uint(taps.at[j].y) * p.width1 + uint(taps.at[j].x)];
+            }
+            for (int c = 0; c < HIDDEN4; ++c) acc[c] += h1_[ci * HIDDEN4 + c] * v;
+        }
+    }
+    {
+        const Taps taps = bilinear(o, size, uvec2(p.width2, p.height2));
+        const uint plane = p.width2 * p.height2;
+        for (int ci = 0; ci < WIDTH; ++ci) {
+            float v = 0.0;
+            for (int j = 0; j < 4; ++j) {
+                v += taps.weight[j] * c3[uint(ci) * plane + uint(taps.at[j].y) * p.width2 + uint(taps.at[j].x)];
+            }
+            for (int c = 0; c < HIDDEN4; ++c) acc[c] += h1_[(WIDTH + ci) * HIDDEN4 + c] * v;
+        }
+    }
+    const uint plane = p.width * p.height, at = o.y * p.width + o.x;
+    for (int c4 = 0; c4 < (FEATURES + 3) / 4; ++c4) {
+        const vec4 f = pooled[uint(c4) * plane + at];
+        for (int k = 0; k < min(FEATURES - 4 * c4, 4); ++k) {
+            for (int c = 0; c < HIDDEN4; ++c) acc[c] += h1_[(2 * WIDTH + 4 * c4 + k) * HIDDEN4 + c] * f[k];
+        }
+    }
+    vec4 out4[2] = vec4[](vec4(w[p.h2Biases], w[p.h2Biases + 1u], w[p.h2Biases + 2u], w[p.h2Biases + 3u]),
+                          vec4(w[p.h2Biases + 4u], w[p.h2Biases + 5u], 0.0, 0.0));
+    for (int c = 0; c < HIDDEN4; ++c) {
+        for (int k = 0; k < 4; ++k) {
+            const float h = max(acc[c][k], 0.0);
+            out4[0] += h2_[(4 * c + k) * 2] * h;
+            out4[1] += h2_[(4 * c + k) * 2 + 1] * h;
+        }
+    }
+    imageStore(coefficientsA, ivec2(o), out4[0]);
+    imageStore(coefficientsB, ivec2(o), vec4(out4[1].x, 0.0, out4[1].y, 0.0));
+}

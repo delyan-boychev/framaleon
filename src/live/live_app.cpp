@@ -1,0 +1,1297 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// framaleon-live: shows a capture card or a video file with frame generation, live. See usage() for the options.
+#include "config.h"
+#include "platform.h"
+#include "resources.h"
+#include "live/app_icon.h"
+#include "live/engine.h"
+#include "live/pacing.h"
+#include "live/presenter.h"
+#include "live/sound.h"
+#include "live/ui.h"
+#include "live/ui_probe.h"
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+#include <backends/imgui_impl_sdl3.h>
+#include <backends/imgui_impl_vulkan.h>
+#include <imgui.h>
+
+extern "C" {
+#include <libavutil/avutil.h>
+}
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <fstream>
+#include <optional>
+#include <sstream>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+using namespace framaleon;
+using namespace framaleon::live;
+
+namespace {
+
+struct AppOptions {
+    bool pattern = false;
+    std::string fullscreen;          // "", borderless, exclusive
+    int windowWidth = 1280, windowHeight = 720;
+    double seconds = 0;              // 0: until closed (or the end of the input without --loop)
+    PresenterOptions presenter;
+    ContextOptions::PresentQueue presentQueue = ContextOptions::PresentQueue::Separate;
+    bool overlay = true;
+    std::string config;              // the settings file; "" the default under SDL_GetPrefPath, "none" no file
+    std::set<std::string> given;     // the options on the command line (they win over the settings file)
+    bool headless = false;           // --dump without a window
+    double requestedRefresh = 0;     // exclusive fullscreen: the mode's refresh rate
+    float uiScale = 0;               // 0: the display's content scale (its DPI)
+    double latchMs = 5;              // file input: wait for a due frame until this long before its vblank
+    double toggleEvery = 0;          // test only: toggle fullscreen every this many seconds (swapchain re-creation)
+    double cycleEvery = 0;           // test only: change the motion detail and the HUD every this many seconds (rebuilds)
+    bool openSettings = false;       // test only: start with the settings panel open
+    std::string settingsTab;         // test only: and on this tab
+    std::string layoutCheck;         // test only: the layout matrix's output folder (off screen)
+    std::vector<float> layoutScales{1.0f, 1.25f, 1.5f, 2.0f, 3.0f, 0.0f};   // 0: auto
+    std::string syncMode;            // --sync auto|refresh|vrr ("": the settings file's, else auto)
+    std::string demoScript;          // scripted input (see DemoScript)
+    bool demoCheck = false;          // only parse and check the demo script, print it, and exit
+    SoundSettings sound;
+    std::string soundLog;            // test only: CSV path; also turns the sound on off screen
+    bool listDevices = false;
+    std::string gpu;                 // the graphics card: a UUID, a name, or a part of one
+    std::string screen;              // the display to start on: a number from 1, or part of its name
+    EngineOptions engine;
+};
+
+[[noreturn]] void usage(const char* message = nullptr) {
+    if (message) std::fprintf(stderr, "framaleon-live: %s\n", message);
+    std::fprintf(stderr,
+        "usage: framaleon-live [options]\n"
+        " picture:\n"
+        "  --motion-detail low|medium|high|max  RIFE's motion size: 288, 384, 432 or 576 rows, or your own as ROWS or\n"
+        "                                       WxH (default high). macOS also has auto: high, and lower if\n"
+        "                                       frames keep coming late\n"
+        "  --rife-bits auto|16|32               RIFE's precision: 16 is faster, 32 a little more exact (default\n"
+        "                                       auto: 16 on cards that calculate in 16 bits, else 32)\n"
+        "  --method rife|repeat                 repeat: no generated frames (default rife)\n"
+        "  --output-fps 60|120                  output frame rate: the source's, or twice it (default 60)\n"
+        "  --hud, --no-hud                      HUD protection (default on)\n"
+        "  --hud-strength X                     how readily text and HUD are held, -1..2 (default 0)\n"
+        "  --upscale lanczos|nis|none           upscaling to the window's size; none leaves it to the display. macOS also\n"
+        "                                       has metalfx (default lanczos)\n"
+        "  --sharpen S                          sharpening after upscaling, 0..1 (default 0)\n"
+        "  --process-size WxH                   the size frames are generated at (default 1920x1080)\n"
+        "  --gpu NAME|UUID                      the graphics card to use; a part of the name is enough (default: the one\n"
+        "                                       in the settings, else a separate card before a built-in one)\n"
+        " delay:\n"
+        "  --display-delay auto|MS              how far behind the source frames are shown (default auto: the least this\n"
+        "                                       computer can keep, 30 to 75)\n"
+        " display:\n"
+        "  --fullscreen borderless|exclusive    (default: a window; F11 toggles borderless)\n"
+        "  --window WxH                         window size (default 1280x720)\n"
+        "  --screen N|NAME                      the screen to start on, from --list-devices (default: the desktop's\n"
+        "                                       choice); F11 uses the screen the window is on\n"
+        "  --refresh HZ                         exclusive fullscreen: the mode's refresh rate\n"
+        "  --sync auto|refresh|vrr              present every refresh, or once per frame for VRR (G-Sync/FreeSync);\n"
+        "                                       auto: VRR pacing where the output rate does not divide the refresh\n"
+        " overlay:\n"
+        "  --no-overlay                         start with the overlay off (F1 cycles its levels)\n"
+        "  --ui-scale S                         size of the overlay and settings, 0.75..3 (default: the display's)\n"
+        " input:\n"
+        "  --list-devices                       print the capture cards, sound devices and screens, then exit\n"
+        "  --device NAME                        the capture card, by name or by its id (default: the first)\n"
+        "  --capture-mode MODE                  its mode: any of a size, a rate and a format, such as\n"
+        "                                       \"1920x1080@60 nv12\" or \"@120\" (default: chosen automatically)\n"
+        "  --capture-matrix auto|709|601        the card's colour matrix (default auto)\n"
+        "  --capture-range auto|limited|full    its colour range (default auto)\n"
+        "  --repeats auto|exact|compressed      how repeated frames are told from new ones (default auto)\n"
+        "  --input FILE                         play a video file instead, as if it came from a card\n"
+        "  --fps RATE                           the file is read at this rate (default 60000/1001)\n"
+        "  --start S, --input-seconds S         start at S seconds; read at most S seconds\n"
+        "  --loop                               start the file again at its end\n"
+        "  --threads N                          decoder threads (default 4)\n"
+        " sound:\n"
+        "  --sound-input NAME|none              the device to record (default: the card's own)\n"
+        "  --sound-output NAME                  the device to play on (default: the system's)\n"
+        "  --volume V, --mute                   0..1 (default 1)\n"
+        "  --sound-offset MS                    play the sound this much later, or earlier when negative\n"
+        " other:\n"
+        "  --config FILE|none                   the settings file (default: live.cfg in SDL's preferences folder)\n"
+        "  --seconds S                          stop after S seconds\n"
+        "  --version                            print the version, then exit\n"
+        "\n"
+        "For testing:\n"
+        "  --pattern                            a moving test pattern instead of a video, for judging judder\n"
+        "  --fake-capture FAULTS                play --input as a capture card with faults (src/live/fake_capture.h)\n"
+        "  --sound-log FILE.csv                 one row per block of sound; also plays sound off screen\n"
+        "  --warp-sampler NAME                  bilinear|catmull|keys|keys5|sharp5 (default sharp5)\n"
+        "  --max-gap N                          longest gap in source frames that is filled, 2..4 (default 2, 3 for a\n"
+        "                                       capture card, 4 at 120 fps)\n"
+        "  --cut-mean M                         mean difference that counts as a scene cut (default 35)\n"
+        "  --latch-ms MS                        wait for a due frame until this long before its vblank (default 5)\n"
+        "  --queued N                           presents queued ahead of the screen, 1-3 (default 1)\n"
+        "  --present-queue separate|shared      the presenter's queue (default separate when the GPU has one)\n"
+        "  --timing-log FILE.csv                one row per present (see src/live/presenter.h)\n"
+        "  --processing-log FILE.csv            one row per interval, the worker's cadence CSV columns\n"
+        "  --dump FILE [--headless]             the output frames as raw NV12, --output-size WxH\n"
+        "  --render-to FILE.mp4|none            off screen (needs --seconds): the presented frames, overlay included,\n"
+        "                                       as H.264 video, one per vblank of a simulated display\n"
+        "  --render-size WxH                    its window size (default 1920x1080); --refresh HZ (default 60)\n"
+        "  --render-qp N, --render-preset P     H.264 constant QP (default 18), NVENC preset p1..p7 (default p5)\n"
+        "  --demo-script FILE                   drive the UI from a timed script (DemoScript in src/live/live_app.cpp)\n"
+        "  --demo-check                         only check and print the --demo-script, then exit (1: mistakes)\n"
+        "  --layout-check DIR                   off screen: every overlay state at each UI scale, DIR/WxH_*.png and\n"
+        "                                       DIR/WxH-violations.txt (exit 2 on any); --layout-scales LIST\n"
+        "                                       (default 1.0,1.25,1.5,2.0,3.0,0; 0: auto)\n");
+    std::exit(2);
+}
+
+bool parseSize(const char* text, uint32_t& width, uint32_t& height) {
+    char extra;
+    return std::sscanf(text, "%ux%u%c", &width, &height, &extra) == 2 && width > 0 && height > 0;
+}
+
+// Options that were renamed. The old names still work.
+std::string_view currentName(std::string_view arg) {
+    if (arg == "--flow-size") return "--motion-detail";
+    if (arg == "--lookahead-ms") return "--display-delay";
+    if (arg == "--hud-looseness") return "--hud-strength";
+    if (arg == "--hud-net") return "--hud";
+    if (arg == "--no-hud-net") return "--no-hud";
+    return arg;
+}
+
+AppOptions parseOptions(int argc, char** argv) {
+    AppOptions options;
+    EngineOptions& engine = options.engine;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = currentName(argv[i]);
+        options.given.insert(std::string(arg));
+        const auto value = [&]() -> const char* {
+            if (i + 1 >= argc) usage(("missing value for " + std::string(arg)).c_str());
+            return argv[++i];
+        };
+        if (arg == "--pattern") options.pattern = true;
+        else if (arg == "--input") engine.input = value();
+        else if (arg == "--device") engine.capture.device = value();
+        else if (arg == "--capture-mode") engine.capture.mode = value();
+        else if (arg == "--capture-matrix") engine.capture.matrix = value();
+        else if (arg == "--capture-range") engine.capture.range = value();
+        else if (arg == "--list-devices") options.listDevices = true;
+        else if (arg == "--sound-input") options.sound.input = value();
+        else if (arg == "--sound-output") options.sound.output = value();
+        else if (arg == "--volume") options.sound.volume = float(std::atof(value()));
+        else if (arg == "--mute") options.sound.mute = true;
+        else if (arg == "--sound-offset") options.sound.offsetMs = std::atof(value());
+        else if (arg == "--sound-log") options.soundLog = value();
+        else if (arg == "--fake-capture") engine.fakeCapture = value();
+        else if (arg == "--fullscreen") {
+            options.fullscreen = value();
+            if (options.fullscreen != "borderless" && options.fullscreen != "exclusive") usage("bad --fullscreen");
+        } else if (arg == "--window") {
+            uint32_t w = 0, h = 0;
+            if (!parseSize(value(), w, h)) usage("bad --window");
+            options.windowWidth = int(w);
+            options.windowHeight = int(h);
+        } else if (arg == "--refresh") options.requestedRefresh = std::atof(value());
+        else if (arg == "--output-fps") {
+            const int fps = std::atoi(value());
+            if (fps != 60 && fps != 120) usage("--output-fps must be 60 or 120");
+            engine.outputMultiple = fps / 60;
+        } else if (arg == "--sync") {
+            options.syncMode = value();
+            SyncMode mode;
+            if (!parseSyncMode(options.syncMode, mode)) usage("bad --sync");
+        }
+        else if (arg == "--seconds") options.seconds = std::atof(value());
+        else if (arg == "--timing-log") options.presenter.timingLog = value();
+        else if (arg == "--queued") options.presenter.queued = std::atoi(value());
+        else if (arg == "--no-vsync") options.presenter.vsync = false;
+        else if (arg == "--present-queue") {
+            const std::string_view mode = value();
+            if (mode == "shared") options.presentQueue = ContextOptions::PresentQueue::Shared;
+            else if (mode != "separate") usage("bad --present-queue");
+        } else if (arg == "--no-overlay") options.overlay = false;
+        else if (arg == "--motion-detail") {
+            engine.flowSize = value();
+            engine.autoFlow = kHasAutoDetail && engine.flowSize == "auto";
+            if (engine.autoFlow) engine.flowSize = "high";
+        }
+        else if (arg == "--rife-bits") engine.rifeBits = value();
+        else if (arg == "--method") {
+            const std::string_view method = value();
+            if (method != "rife" && method != "repeat") usage("bad --method");
+            engine.interpolate = method == "rife";
+        } else if (arg == "--no-hud") engine.hudNet = false;
+        else if (arg == "--hud") engine.hudNet = true;
+        else if (arg == "--hud-strength") engine.hudLooseness = float(std::atof(value()));
+        else if (arg == "--warp-sampler") engine.warpSampler = value();
+        else if (arg == "--max-gap") engine.maxGap = std::atoi(value());
+        else if (arg == "--cut-mean") engine.cutMean = float(std::atof(value()));
+        else if (arg == "--upscale") engine.upscale = value();
+        else if (arg == "--repeats") engine.repeats = value();
+        else if (arg == "--screen") options.screen = value();
+        else if (arg == "--gpu") options.gpu = value();
+        else if (arg == "--sharpen") engine.sharpen = float(std::atof(value()));
+        else if (arg == "--fps") engine.fps = value();
+        else if (arg == "--process-size") {
+            if (!parseSize(value(), engine.width, engine.height)) usage("bad --process-size");
+        } else if (arg == "--start") engine.start = std::atof(value());
+        else if (arg == "--threads") engine.threads = std::atoi(value());
+        else if (arg == "--display-delay") {
+            const std::string delay = value();
+            engine.autoDelay = delay == "auto";
+            if (!engine.autoDelay) engine.lookaheadMs = std::atof(delay.c_str());
+        }
+        else if (arg == "--loop") engine.loop = true;
+        else if (arg == "--processing-log") engine.processingLog = value();
+        else if (arg == "--dump") engine.dump = value();
+        else if (arg == "--output-size") {
+            if (!parseSize(value(), engine.outputWidth, engine.outputHeight)) usage("bad --output-size");
+        }
+        else if (arg == "--input-seconds") engine.inputSeconds = std::atof(value());
+        else if (arg == "--ui-scale") options.uiScale = float(std::atof(value()));
+        else if (arg == "--config") options.config = value();
+        else if (arg == "--render-to") options.presenter.renderTo = value();
+        else if (arg == "--render-size") {
+            if (!parseSize(value(), options.presenter.renderWidth, options.presenter.renderHeight)) {
+                usage("bad --render-size");
+            }
+        } else if (arg == "--render-qp") options.presenter.renderQp = std::atoi(value());
+        else if (arg == "--render-preset") options.presenter.renderPreset = value();
+        else if (arg == "--latch-ms") engine.latchMs = options.latchMs = std::atof(value());
+        else if (arg == "--test-toggle-fullscreen") options.toggleEvery = std::atof(value());
+        else if (arg == "--test-cycle-settings") options.cycleEvery = std::atof(value());
+        else if (arg == "--test-open-settings") options.openSettings = true;
+        else if (arg == "--test-settings-tab") {
+            options.openSettings = true;
+            options.settingsTab = value();
+        }
+        else if (arg == "--layout-check") options.layoutCheck = value();
+        else if (arg == "--layout-scales") {
+            options.layoutScales.clear();
+            std::stringstream list(value());
+            for (std::string item; std::getline(list, item, ',');) options.layoutScales.push_back(std::stof(item));
+        } else if (arg == "--demo-script") options.demoScript = value();
+        else if (arg == "--demo-check") options.demoCheck = true;
+        else if (arg == "--headless") options.headless = true;
+        else if (arg == "--help" || arg == "-h") usage();
+        else if (arg == "--version") {
+            const int sdl = SDL_GetVersion();
+            std::printf("framaleon-live %s (SDL %d.%d.%d, FFmpeg %s)\n", FRAMALEON_VERSION, SDL_VERSIONNUM_MAJOR(sdl),
+                        SDL_VERSIONNUM_MINOR(sdl), SDL_VERSIONNUM_MICRO(sdl), av_version_info());
+            std::exit(0);
+        }
+        else usage(("unknown option " + std::string(arg)).c_str());
+    }
+    if (options.demoCheck) {
+        if (options.demoScript.empty()) usage("--demo-check needs --demo-script");
+        return options;
+    }
+    if (options.listDevices) return options;
+    if (options.pattern && !engine.input.empty()) usage("give one of --pattern and --input");
+    if (!engine.fakeCapture.empty() && engine.input.empty()) usage("--fake-capture needs --input");
+    if (!engine.dump.empty() && (engine.input.empty() || !engine.fakeCapture.empty())) usage("--dump needs --input");
+    ModeWish wish;
+    const CaptureSettings& capture = engine.capture;
+    if (!parseModeWish(capture.mode, wish)) usage("bad --capture-mode");
+    if (capture.matrix != "auto" && capture.matrix != "709" && capture.matrix != "601") usage("bad --capture-matrix");
+    if (capture.range != "auto" && capture.range != "limited" && capture.range != "full") usage("bad --capture-range");
+    if (!(options.sound.volume >= 0 && options.sound.volume <= 1)) usage("--volume must be 0..1");
+    if (options.headless && engine.dump.empty()) usage("--headless is for --dump");
+    if (!engine.dump.empty() && engine.outputMultiple != 1) usage("--dump writes the worker's 60 fps frames");
+    if (!options.layoutCheck.empty()) {
+        if (options.presenter.renderTo.empty()) options.presenter.renderTo = "none";
+        if (!(options.seconds > 0)) options.seconds = 600;
+    }
+    if (!options.presenter.renderTo.empty()) {
+        if (!(options.seconds > 0)) usage("--render-to needs --seconds");
+        options.presenter.renderRefresh = options.requestedRefresh > 0 ? options.requestedRefresh : 60.0;
+    }
+    // The default gap is 33 ms, so a 120 Hz source needs 4 ticks. Console games often miss their 30 fps for a frame or
+    // two, so a card's gaps are filled up to 50 ms.
+    if (!options.given.count("--max-gap")) {
+        if (engine.input.empty() || !engine.fakeCapture.empty()) engine.maxGap = 3;
+        int numerator = 0, denominator = 1;
+        if (parseRate(engine.fps, numerator, denominator) && double(numerator) / denominator > 90) engine.maxGap = 4;
+    }
+    if (engine.repeats != "auto" && engine.repeats != "exact" && engine.repeats != "compressed") usage("bad --repeats");
+    if (options.uiScale != 0 && !(options.uiScale >= 0.75f && options.uiScale <= 3)) usage("--ui-scale must be 0.75..3");
+    if (engine.rifeBits != "auto" && engine.rifeBits != "16" && engine.rifeBits != "32") {
+        usage("--rife-bits must be auto, 16 or 32");
+    }
+    if (engine.maxGap < 2 || engine.maxGap > 4) usage("--max-gap must be 2..4");
+    if (!(engine.sharpen >= 0 && engine.sharpen <= 1)) usage("--sharpen must be 0..1");
+    if (!(engine.lookaheadMs >= 0 && engine.lookaheadMs <= 500)) usage("--display-delay must be auto or 0..500");
+    if (engine.upscale != "lanczos" && engine.upscale != "nis" && engine.upscale != "none" &&
+        !(kHasMetalFx && engine.upscale == "metalfx")) {
+        usage(kHasMetalFx ? "--upscale must be lanczos, nis, metalfx or none" : "--upscale must be lanczos, nis or none");
+    }
+    return options;
+}
+
+// Exact when SDL knows the fraction.
+double displayRefresh(SDL_Window* window) {
+    const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+    const SDL_DisplayMode* mode = display ? SDL_GetCurrentDisplayMode(display) : nullptr;
+    if (!mode) return 60;
+    if (mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0) {
+        return double(mode->refresh_rate_numerator) / double(mode->refresh_rate_denominator);
+    }
+    return mode->refresh_rate > 0 ? double(mode->refresh_rate) : 60.0;
+}
+
+// A moving test pattern: a missed or doubled frame shows as a jump. The green cell counts vblanks, the red one
+// presents.
+void drawPattern(int64_t frame, double fps, int64_t targetVblank, int64_t presentIndex) {
+    ImDrawList* draw = ImGui::GetBackgroundDrawList();
+    const ImVec2 size = ImGui::GetIO().DisplaySize;
+    const double vblank = double(frame) * 60.0 / fps;   // in 60 fps frames
+    draw->AddRectFilled(ImVec2(0, 0), size, IM_COL32(24, 24, 24, 255));
+    const float barWidth = 48;
+    const float span = size.x + barWidth;
+    const float x = float(std::fmod(vblank * 8.0, double(span))) - barWidth;
+    draw->AddRectFilled(ImVec2(x, size.y * 0.15f), ImVec2(x + barWidth, size.y * 0.55f), IM_COL32(240, 240, 240, 255));
+    const float fastX = float(std::fmod(vblank * 24.0, double(span))) - barWidth;
+    draw->AddRectFilled(ImVec2(fastX, size.y * 0.58f), ImVec2(fastX + barWidth, size.y * 0.72f),
+                        IM_COL32(255, 200, 40, 255));
+    const int cells = 60;
+    const float cell = size.x / float(cells);
+    const int lit = int(targetVblank % cells);
+    const int presented = int(presentIndex % cells);
+    for (int i = 0; i < cells; ++i) {
+        const ImU32 colour = i == lit ? IM_COL32(60, 220, 90, 255) : i == presented ? IM_COL32(220, 60, 60, 255)
+                                                                                    : IM_COL32(70, 70, 70, 255);
+        draw->AddRectFilled(ImVec2(i * cell + 1, size.y * 0.76f), ImVec2((i + 1) * cell - 1, size.y * 0.80f), colour);
+    }
+    const float square = 32;
+    const float offset = float(std::fmod(vblank * 4.0, 2.0 * square));
+    for (float sx = -2 * square + offset; sx < size.x; sx += square) {
+        const bool light = int(std::floor((sx - offset) / square)) % 2 == 0;
+        draw->AddRectFilled(ImVec2(sx, size.y * 0.84f), ImVec2(sx + square, size.y * 0.84f + square),
+                            light ? IM_COL32(200, 200, 200, 255) : IM_COL32(40, 40, 40, 255));
+    }
+}
+
+void checkVk(VkResult result) {
+    if (result != VK_SUCCESS) std::fprintf(stderr, "framaleon-live: ImGui Vulkan call failed: %d\n", int(result));
+}
+
+int runHeadless(const AppOptions& options) {
+    // Runs the engine without a window, as fast as it goes.
+    VkContext context;
+    std::string error;
+    ContextOptions contextOptions;
+    contextOptions.gpu.given = options.gpu;
+    if (!context.init(contextOptions, error)) throw std::runtime_error(error);
+    Engine engine(context, options.engine, /*paced=*/false);
+    engine.runToEnd();
+    return 0;
+}
+
+// Scripted input for demo recordings (--demo-script FILE), one action per line: "SECONDS ACTION [ARGS] [| caption]".
+//   key NAME                   press a key (F1, F2, F11, Escape, R, H, F, L, Space)
+//   move X Y [SECONDS]         move the pointer; values up to 1 are fractions of the window
+//   click [@WINDOW] TARGET...  click the widget with this label or ID
+//   wait                       change only the caption
+// '#' starts a comment.
+class DemoScript {
+public:
+    explicit DemoScript(const std::string& path) {
+        std::ifstream in(path);
+        if (!in) throw std::runtime_error("Cannot read the demo script " + path);
+        int number = 0;
+        for (std::string line; std::getline(in, line);) {
+            ++number;
+            std::string caption;
+            bool hasBar = false;
+            if (const auto bar = line.find('|'); bar != std::string::npos) {
+                hasBar = true;
+                caption = line.substr(bar + 1);
+                line.resize(bar);
+                caption.erase(0, caption.find_first_not_of(' '));
+                caption.erase(caption.find_last_not_of(' ') + 1);
+            }
+            if (const auto hash = line.find('#'); hash != std::string::npos) line.resize(hash);
+            std::istringstream words(line);
+            Action action;
+            if (!(words >> action.time >> action.verb)) continue;
+            for (std::string word; words >> word;) action.args.push_back(word);
+            action.caption = caption;
+            action.hasCaption = hasBar;
+            action.line = number;
+            actions_.push_back(action);
+        }
+        std::fprintf(stderr, "Framaleon live: demo script %s, %zu actions\n", path.c_str(), actions_.size());
+    }
+
+    // Mistakes in the script, one per line.
+    std::vector<std::string> problems() const {
+        std::vector<std::string> found;
+        double last = 0;
+        for (const Action& action : actions_) {
+            const auto problem = [&](const std::string& what) {
+                found.push_back("line " + std::to_string(action.line) + ": " + what);
+            };
+            if (action.time < last) problem("the time goes backwards");
+            last = std::max(last, action.time);
+            if (action.verb == "key") {
+                if (action.args.size() != 1) problem("key needs one key name");
+                else if (SDL_GetKeyFromName(action.args[0].c_str()) == SDLK_UNKNOWN) problem("unknown key " + action.args[0]);
+            } else if (action.verb == "move") {
+                char* end = nullptr;
+                bool numbers = action.args.size() == 2 || action.args.size() == 3;
+                for (const auto& arg : action.args) {
+                    std::strtod(arg.c_str(), &end);
+                    numbers &= end && *end == '\0';
+                }
+                if (!numbers) problem("move needs X Y [SECONDS]");
+            } else if (action.verb == "click") {
+                if (action.args.empty() || (action.args.size() == 1 && action.args[0][0] == '@')) problem("click needs a target");
+            } else if (action.verb != "wait") {
+                problem("unknown action " + action.verb);
+            }
+        }
+        return found;
+    }
+
+    void print(FILE* out) const {
+        for (const Action& action : actions_) {
+            std::string args;
+            for (const auto& arg : action.args) args += " " + arg;
+            std::fprintf(out, "%.2f %s%s%s%s\n", action.time, action.verb.c_str(), args.c_str(),
+                         action.hasCaption ? " | " : "", action.caption.c_str());
+        }
+    }
+
+    bool done() const { return next_ >= actions_.size() && !moving_ && releaseAt_ < 0; }
+    bool over(double t) {
+        if (!done()) return false;
+        if (doneAt_ < 0) doneAt_ = t;
+        return t - doneAt_ > 2.0;
+    }
+
+    // Pushes the events due at script time t. The size is in pointer coordinates.
+    void update(double t, SDL_Window* window, Ui& ui, float width, float height) {
+        const SDL_WindowID id = window ? SDL_GetWindowID(window) : 0;
+        if (moving_) {
+            const double f = std::clamp((t - move_.t0) / std::max(1e-3, move_.t1 - move_.t0), 0.0, 1.0);
+            const double e = f * f * (3 - 2 * f);   // ease in and out
+            motion(id, float(move_.x0 + (move_.x1 - move_.x0) * e), float(move_.y0 + (move_.y1 - move_.y0) * e));
+            if (f >= 1) {
+                moving_ = false;
+                if (move_.click) {
+                    button(id, true);
+                    releaseAt_ = t + 0.12;
+                }
+            }
+        }
+        if (releaseAt_ >= 0 && t >= releaseAt_) {
+            button(id, false);
+            releaseAt_ = -1;
+        }
+        // One action per frame, so each one sees the effect of the last.
+        if (next_ < actions_.size() && actions_[next_].time <= t && !moving_ && releaseAt_ < 0) {
+            const Action& action = actions_[next_];
+            const bool first = waitingSince_ < 0;
+            std::string rest;
+            for (const auto& arg : action.args) rest += (rest.empty() ? "" : " ") + arg;
+            if (first) {
+                if (action.hasCaption) ui.test().caption = action.caption;
+                std::fprintf(stderr, "Framaleon live: demo %.2f s: %s %s\n", t, action.verb.c_str(), rest.c_str());
+            }
+            if (action.verb == "key" && !action.args.empty()) {
+                key(id, action.args[0]);
+            } else if (action.verb == "move" && action.args.size() >= 2) {
+                float x = std::stof(action.args[0]), y = std::stof(action.args[1]);
+                if (x <= 1 && y <= 1) {
+                    x *= width;
+                    y *= height;
+                }
+                startMove(t, x, y, action.args.size() >= 3 ? std::stod(action.args[2]) : 0.5, false);
+            } else if (action.verb == "click" && !rest.empty()) {
+                // Only look in this window, if set.
+                std::string window;
+                if (rest[0] == '@') {
+                    const auto space = rest.find(' ');
+                    window = rest.substr(1, space - 1);
+                    rest = space == std::string::npos ? std::string() : rest.substr(space + 1);
+                }
+                float x = 0, y = 0;
+                if (probe::find(rest, x, y, window)) {
+                    std::fprintf(stderr, "Framaleon live: demo: \"%s\" at %.0f,%.0f\n", rest.c_str(), x, y);
+                    startMove(t, x, y, 0.5, true);
+                } else if (first || t - waitingSince_ < clickWait || waitedFrames_ < clickWaitFrames) {
+                    // The widget may not be drawn yet, so keep looking for a while.
+                    if (first) {
+                        waitingSince_ = t;
+                        waitedFrames_ = 0;
+                    }
+                    ++waitedFrames_;
+                    return;
+                } else {
+                    std::fprintf(stderr, "Framaleon live: demo script: no widget \"%s\" on screen\n", rest.c_str());
+                }
+            } else if (action.verb != "wait") {
+                std::fprintf(stderr, "Framaleon live: demo script: unknown action \"%s\"\n", action.verb.c_str());
+            }
+            waitingSince_ = -1;
+            ++next_;
+        }
+    }
+
+    // Called after the backend's NewFrame, which may queue the real pointer's position. The script's position must win.
+    void beforeNewFrame() {
+        if (x_ >= 0) ImGui::GetIO().AddMousePosEvent(x_, y_);
+    }
+
+private:
+    struct Action {
+        double time = 0;
+        std::string verb;
+        std::vector<std::string> args;
+        std::string caption;
+        bool hasCaption = false;
+        int line = 0;
+    };
+    struct Move {
+        double t0 = 0, t1 = 0;
+        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        bool click = false;
+    };
+
+    void startMove(double t, float x, float y, double seconds, bool click) {
+        move_ = Move{t, t + seconds, x_ < 0 ? x : x_, y_ < 0 ? y : y_, x, y, click};
+        moving_ = true;
+    }
+    void motion(SDL_WindowID id, float x, float y) {
+        SDL_Event event{};
+        event.type = SDL_EVENT_MOUSE_MOTION;
+        event.motion.timestamp = SDL_GetTicksNS();
+        event.motion.windowID = id;
+        event.motion.x = x;
+        event.motion.y = y;
+        event.motion.xrel = x_ < 0 ? 0 : x - x_;
+        event.motion.yrel = y_ < 0 ? 0 : y - y_;
+        x_ = x;
+        y_ = y;
+        SDL_PushEvent(&event);
+    }
+    void button(SDL_WindowID id, bool down) {
+        SDL_Event event{};
+        event.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+        event.button.timestamp = SDL_GetTicksNS();
+        event.button.windowID = id;
+        event.button.button = SDL_BUTTON_LEFT;
+        event.button.down = down;
+        event.button.clicks = 1;
+        event.button.x = x_;
+        event.button.y = y_;
+        SDL_PushEvent(&event);
+    }
+    void key(SDL_WindowID id, const std::string& name) {
+        const SDL_Keycode keycode = SDL_GetKeyFromName(name.c_str());
+        if (keycode == SDLK_UNKNOWN) {
+            std::fprintf(stderr, "Framaleon live: demo script: unknown key \"%s\"\n", name.c_str());
+            return;
+        }
+        for (const bool down : {true, false}) {
+            SDL_Event event{};
+            event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+            event.key.timestamp = SDL_GetTicksNS();
+            event.key.windowID = id;
+            event.key.key = keycode;
+            event.key.scancode = SDL_GetScancodeFromKey(keycode, nullptr);
+            event.key.down = down;
+            SDL_PushEvent(&event);
+        }
+    }
+
+    std::vector<Action> actions_;
+    size_t next_ = 0;
+    float x_ = -1, y_ = -1;
+    Move move_;
+    bool moving_ = false;
+    double releaseAt_ = -1;
+    double doneAt_ = -1;
+    double waitingSince_ = -1;   // script time a click started waiting for its widget
+    int waitedFrames_ = 0;       // frames it has waited
+    static constexpr double clickWait = 1.5;
+    static constexpr int clickWaitFrames = 10;
+};
+
+// --layout-check: draws every overlay level and settings tab at several UI scales and reports anything cut off.
+class LayoutCheck {
+public:
+    LayoutCheck(const std::string& folder, const std::vector<float>& scales, uint32_t width, uint32_t height)
+        : folder_(folder), width_(width), height_(height) {
+        static const char* const kStates[] = {"pill", "pill-controls", "bar", "compact", "controls", "detailed",
+                                              "detailed-all", "settings-Picture",
+                                              "settings-Display", "settings-Overlay", "settings-Input",
+                                              "settings-Picture-end", "settings-Display-end", "settings-Input-end", "no-picture",
+                                              "toast", "quit-confirm"};
+        for (float scale : scales) {
+            for (const char* state : kStates) states_.push_back({scale, state});
+        }
+        log_.open(folder_ + "/" + std::to_string(width) + "x" + std::to_string(height) + "-violations.txt");
+    }
+
+    bool finished() const { return index_ >= states_.size() && tail_ <= 0; }
+    int64_t violations() const { return violations_; }
+
+    // Returns whether this frame is to be checked.
+    bool beforeFrame(Ui& ui, bool ready) {
+        running_ = false;
+        if (!ready || index_ >= states_.size()) {
+            if (index_ >= states_.size()) --tail_;
+            return false;
+        }
+        running_ = true;
+        if (frame_ == 0) apply(ui, states_[index_]);
+        return frame_ == kSettle;
+    }
+    // Call after ImGui::Render.
+    void afterFrame(Presenter& presenter, const Ui& ui, bool checked) {
+        if (!running_) return;
+        if (checked) {
+            const State& state = states_[index_];
+            std::string name = state.name;
+            for (char& c : name) {
+                if (c == ' ' || c == '/') c = '_';
+            }
+            char file[256];
+            char scale[16] = "auto";
+            if (state.scale > 0) std::snprintf(scale, sizeof scale, "s%.2f", double(state.scale));
+            std::snprintf(file, sizeof file, "%s/%ux%u_%s_%s.png", folder_.c_str(), width_, height_, scale,
+                          name.c_str());
+            presenter.captureNext(file);
+            for (const std::string& line : probe::takeViolations()) {
+                char prefix[96];
+                std::snprintf(prefix, sizeof prefix, "%ux%u scale %s (%.2f) %s: ", width_, height_,
+                              state.scale > 0 ? "set" : "auto", double(ui.scale()), state.name);
+                log_ << prefix << line << '\n';
+                std::fprintf(stderr, "Framaleon live: layout: %s%s\n", prefix, line.c_str());
+                ++violations_;
+            }
+            log_.flush();
+        }
+        if (++frame_ > kSettle) {
+            frame_ = 0;
+            ++index_;
+        }
+    }
+
+private:
+    struct State {
+        float scale;
+        const char* name;
+    };
+    static constexpr int kSettle = 4;   // frames for auto-sized windows and the new scale to settle
+
+    void apply(Ui& ui, const State& state) {
+        const std::string name = state.name;
+        ui.config().scale = state.scale;
+        ui.config().bar = name == "bar";
+        ui.test().stress = true;
+        ui.test().openAll = name == "detailed-all" || name.rfind("settings-", 0) == 0;
+        ui.test().tab.clear();
+        ui.test().noPicture = name == "no-picture";
+        ui.test().scrollDown = name.size() > 4 && name.compare(name.size() - 4, 4, "-end") == 0;
+        ui.hideToast();
+        ui.closeSettings();
+        ui.showQuitConfirm(name == "quit-confirm");
+        ui.test().controls = name == "controls" || name == "pill-controls";
+        int level = 1;
+        if (name == "compact" || name == "controls" || name == "quit-confirm") level = 2;
+        if (name.rfind("detailed", 0) == 0) level = 3;
+        if (name.rfind("settings-", 0) == 0) {
+            level = 2;
+            ui.test().tab = name.substr(9, name.find('-', 9) - 9);
+            ui.openSettings();
+        }
+        if (name == "toast") level = 0;
+        ui.config().level = level;
+        if (name == "toast") ui.showToast();
+    }
+
+    std::string folder_;
+    uint32_t width_, height_;
+    std::vector<State> states_;
+    size_t index_ = 0;
+    bool running_ = false;   // this frame shows a state of the matrix
+    int frame_ = 0, tail_ = 8;   // tail: frames after the last state, for the last capture to be read back
+    int64_t violations_ = 0;
+    std::ofstream log_;
+};
+
+struct Screen {
+    SDL_DisplayID id;
+    std::string name;
+};
+
+std::vector<Screen> screens() {
+    std::vector<Screen> found;
+    int count = 0;
+    SDL_DisplayID* const ids = SDL_GetDisplays(&count);
+    for (int i = 0; i < count; ++i) {
+        const char* const name = SDL_GetDisplayName(ids[i]);
+        found.push_back({ids[i], name ? name : "Unknown"});
+    }
+    SDL_free(ids);
+    return found;
+}
+
+SDL_DisplayID findScreen(const std::string& wanted) {
+    const auto all = screens();
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (wanted == std::to_string(i + 1) || all[i].name.find(wanted) != std::string::npos) return all[i].id;
+    }
+    throw std::runtime_error("no screen \"" + wanted + "\" (see --list-devices)");
+}
+
+int runWindowed(const AppOptions& options) {
+    const bool render = !options.presenter.renderTo.empty();
+    SDL_SetAppMetadata("Framaleon", nullptr, "framaleon");
+    if (!SDL_Init(render ? SDL_INIT_EVENTS : SDL_INIT_VIDEO)) {
+        throw std::runtime_error(std::string("SDL_Init: ") + SDL_GetError());
+    }
+    SDL_Window* window = nullptr;
+    if (!render) {
+        SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+        const SDL_PropertiesID wanted = SDL_CreateProperties();
+        SDL_SetStringProperty(wanted, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "Framaleon live");
+        SDL_SetNumberProperty(wanted, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, options.windowWidth);
+        SDL_SetNumberProperty(wanted, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, options.windowHeight);
+        SDL_SetNumberProperty(wanted, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, Sint64(flags));
+        if (!options.screen.empty()) {
+            const Sint64 position = SDL_WINDOWPOS_CENTERED_DISPLAY(findScreen(options.screen));
+            SDL_SetNumberProperty(wanted, SDL_PROP_WINDOW_CREATE_X_NUMBER, position);
+            SDL_SetNumberProperty(wanted, SDL_PROP_WINDOW_CREATE_Y_NUMBER, position);
+        }
+        window = SDL_CreateWindowWithProperties(wanted);
+        SDL_DestroyProperties(wanted);
+        if (!window) throw std::runtime_error(std::string("SDL_CreateWindow: ") + SDL_GetError());
+        setAppIcon(window);
+        SDL_SetWindowMinimumSize(window, std::min(options.windowWidth, 640), std::min(options.windowHeight, 360));
+    }
+    if (render) {
+    } else if (options.fullscreen == "exclusive") {
+        SDL_DisplayMode mode{};
+        const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+        const SDL_DisplayMode* desktop = SDL_GetDesktopDisplayMode(display);
+        // Default to the desktop's rate, so the display mode does not change.
+        const float refresh = options.requestedRefresh > 0 ? float(options.requestedRefresh)
+                                                           : desktop ? desktop->refresh_rate : 0.0f;
+        if (desktop && SDL_GetClosestFullscreenDisplayMode(display, desktop->w, desktop->h, refresh, false, &mode)) {
+            std::fprintf(stderr, "Framaleon live: exclusive fullscreen %dx%d at %.3f Hz\n", mode.w, mode.h,
+                         double(mode.refresh_rate));
+            SDL_SetWindowFullscreenMode(window, &mode);
+        } else {
+            std::fprintf(stderr, "framaleon-live: no exclusive mode found (%s); borderless instead\n", SDL_GetError());
+        }
+        SDL_SetWindowFullscreen(window, true);
+    } else if (options.fullscreen == "borderless") {
+        SDL_SetWindowFullscreenMode(window, nullptr);
+        SDL_SetWindowFullscreen(window, true);
+    }
+    if (window) SDL_SyncWindow(window);
+
+    // The command line wins over the settings file.
+    std::string configPath = options.config;
+    if (configPath.empty()) {
+        if (char* folder = SDL_GetPrefPath("framaleon", "live")) {
+            configPath = std::string(folder) + "live.cfg";
+            SDL_free(folder);
+        }
+    }
+    if (configPath == "none") configPath.clear();
+    std::map<std::string, std::string> config = configPath.empty() ? std::map<std::string, std::string>{}
+                                                                    : loadConfig(configPath);
+    UiConfig uiConfig;
+    readUiConfig(config, uiConfig);
+
+    ContextOptions contextOptions;
+    contextOptions.offscreenPresenter = render;
+    contextOptions.gpu = {options.gpu, -1, uiConfig.gpuUuid, uiConfig.gpuName, false};
+    Uint32 count = 0;
+    const char* const* names = render ? nullptr : SDL_Vulkan_GetInstanceExtensions(&count);
+    if (!render && !names) {
+        throw std::runtime_error(std::string("SDL_Vulkan_GetInstanceExtensions: ") + SDL_GetError());
+    }
+    for (Uint32 i = 0; i < count; ++i) contextOptions.instanceExtensions.emplace_back(names[i]);
+    if (!render) contextOptions.createSurface = [window](VkInstance instance) {
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        if (!SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface)) {
+            std::fprintf(stderr, "framaleon-live: SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
+            return VkSurfaceKHR(VK_NULL_HANDLE);
+        }
+        return surface;
+    };
+    contextOptions.presentQueue = options.presentQueue;
+    int status = 0;
+    {
+        VkContext context;
+        std::string error;
+        if (!context.init(contextOptions, error)) throw std::runtime_error(error);
+        std::fprintf(stderr, "Framaleon live: %s, present queue %s (family %u), present wait %s\n",
+                     context.deviceName().c_str(), context.presentSharesQueue() ? "shared with compute" : "separate",
+                     context.presentFamily(),
+                     context.displayTiming() ? "no, display timing" : context.presentWait() ? "yes" : "no");
+        std::mutex deviceLock;
+        RunStats stats;
+        Presenter presenter(context, window, options.presenter, deviceLock);
+        presenter.setStats(&stats);
+        if (!render) presenter.setRefresh(displayRefresh(window));
+        std::fprintf(stderr, "Framaleon live: display refresh %.3f Hz%s\n", presenter.refreshHz(),
+                     render ? " (simulated present clock)" : "");
+        // For matching the timing log with other logs.
+        std::fprintf(stderr, "Framaleon live: clock host %.6f = unix %.6f\n", hostSeconds(),
+                     std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count());
+
+        if (!options.syncMode.empty()) parseSyncMode(options.syncMode, uiConfig.sync);
+        if (options.uiScale > 0) uiConfig.scale = options.uiScale;
+        if (!options.overlay) uiConfig.level = 0;
+        EngineOptions engineOptions = options.engine;
+        LiveSettings defaults;   // the command line's (or the built-in) choices: "Reset to defaults"
+        defaults.rife = engineOptions.interpolate;
+        defaults.hud = engineOptions.hudNet;
+        defaults.hudLooseness = engineOptions.hudLooseness;
+        defaults.flow = engineOptions.flowSize;
+        defaults.autoFlow = engineOptions.autoFlow;
+        defaults.rifeBits = engineOptions.rifeBits;
+        defaults.lookaheadMs = engineOptions.lookaheadMs;
+        defaults.autoDelay = engineOptions.autoDelay;
+        defaults.upscale = engineOptions.upscale;
+        defaults.sharpen = engineOptions.sharpen;
+        defaults.outputMultiple = engineOptions.outputMultiple;
+        defaults.repeats = engineOptions.repeats;
+        {
+            LiveSettings saved = defaults;
+            readLiveSettings(config, saved);
+            const auto given = [&](const char* option) { return options.given.count(option) > 0; };
+            if (!given("--method")) engineOptions.interpolate = saved.rife;
+            if (!given("--hud") && !given("--no-hud")) engineOptions.hudNet = saved.hud;
+            if (!given("--hud-strength")) engineOptions.hudLooseness = saved.hudLooseness;
+            if (!given("--motion-detail")) {
+                engineOptions.flowSize = saved.flow;
+                engineOptions.autoFlow = saved.autoFlow;
+            }
+            if (!given("--rife-bits")) engineOptions.rifeBits = saved.rifeBits;
+            if (!given("--display-delay")) {
+                engineOptions.lookaheadMs = saved.lookaheadMs;
+                engineOptions.autoDelay = saved.autoDelay;
+            }
+            if (!given("--upscale")) engineOptions.upscale = saved.upscale;
+            if (!given("--sharpen")) engineOptions.sharpen = saved.sharpen;
+            if (!given("--repeats")) engineOptions.repeats = saved.repeats;
+            if (!given("--output-fps")) engineOptions.outputMultiple = saved.outputMultiple;
+        }
+        // A saved 120 fps choice falls back to 60 when this display cannot show it evenly.
+        if (engineOptions.outputMultiple > 1 && !options.given.count("--output-fps") &&
+            !fitRefresh(presenter.refreshHz(), 60.0 * engineOptions.outputMultiple).even) {
+            std::fprintf(stderr, "Framaleon live: %.0f fps output does not divide %.3f Hz: starting at 60 fps\n",
+                         60.0 * engineOptions.outputMultiple, presenter.refreshHz());
+            engineOptions.outputMultiple = 1;
+        }
+        if (!configPath.empty()) std::fprintf(stderr, "Framaleon live: settings file %s\n", configPath.c_str());
+
+        IMGUI_CHECKVERSION();
+        ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+        const float dpiScale = render ? 1.5f : SDL_GetWindowDisplayScale(window);
+        Ui ui(window, uiConfig, dpiScale);
+        ui.setDefaults(defaults);
+        ui.setStats(&stats);
+        ui.setGpus(context.gpus(), !options.gpu.empty() || std::getenv("FRAMALEON_VK_DEVICE"),
+                   context.halfMaths());
+        if (context.savedGpuMissing()) {
+            const std::string text = "Graphics card not found: " + uiConfig.gpuName + ". Using " + context.deviceName() + ".";
+            std::fprintf(stderr, "Framaleon live: %s\n", text.c_str());
+            ui.showMessage(text);
+        }
+        ui.setOutputFallback(!options.given.count("--output-fps"));
+        ui.setUp();
+        if (options.openSettings) ui.openSettings();
+        ui.test().tab = options.settingsTab;
+        std::unique_ptr<DemoScript> demo;
+        if (!options.demoScript.empty()) {
+            demo = std::make_unique<DemoScript>(options.demoScript);
+            ui.test().demo = true;
+        }
+        std::unique_ptr<LayoutCheck> layout;
+        if (!options.layoutCheck.empty()) {
+            layout = std::make_unique<LayoutCheck>(options.layoutCheck, options.layoutScales,
+                                                   options.presenter.renderWidth, options.presenter.renderHeight);
+        }
+        probe::enable(demo || layout);
+        double demoStart = -1, firstContent = -1;
+        std::fprintf(stderr, "Framaleon live: overlay scale %.2f\n",
+                     uiConfig.scale > 0 ? uiConfig.scale : dpiScale);
+        if (window) ImGui_ImplSDL3_InitForVulkan(window);
+        ImGui_ImplVulkan_InitInfo init{};
+        init.ApiVersion = VK_API_VERSION_1_2;
+        init.Instance = context.instance();
+        init.PhysicalDevice = context.physical();
+        init.Device = context.device();
+        init.QueueFamily = context.presentFamily();
+        init.Queue = context.presentQueue();
+        init.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE + 8;
+        init.MinImageCount = presenter.minImageCount();
+        init.ImageCount = std::max(presenter.imageCount(), presenter.minImageCount());
+        init.PipelineInfoMain.RenderPass = presenter.renderPass();
+        init.CheckVkResultFn = checkVk;
+        if (!ImGui_ImplVulkan_Init(&init)) throw std::runtime_error("ImGui_ImplVulkan_Init failed");
+
+        InputConfig inputConfig;
+        readInputConfig(config, inputConfig);
+        {
+            const auto given = [&](const char* option) { return options.given.count(option) > 0; };
+            const CaptureSettings& capture = options.engine.capture;
+            if (given("--device")) inputConfig.capture.device = capture.device;
+            if (given("--capture-mode")) inputConfig.capture.mode = capture.mode;
+            if (given("--capture-matrix")) inputConfig.capture.matrix = capture.matrix;
+            if (given("--capture-range")) inputConfig.capture.range = capture.range;
+            if (given("--sound-input")) inputConfig.sound.input = options.sound.input;
+            if (given("--sound-output")) inputConfig.sound.output = options.sound.output;
+            if (given("--volume")) inputConfig.sound.volume = options.sound.volume;
+            if (given("--mute")) inputConfig.sound.mute = true;
+            if (given("--sound-offset")) inputConfig.sound.offsetMs = options.sound.offsetMs;
+        }
+        engineOptions.capture = inputConfig.capture;
+        ui.setInput(inputConfig);
+
+        std::unique_ptr<Engine> engine;
+        std::unique_ptr<Sound> sound;
+        if (!options.pattern) {
+            engineOptions.stats = &stats;
+            engineOptions.outputWidth = presenter.width();
+            engineOptions.outputHeight = presenter.height();
+            engine = std::make_unique<Engine>(context, engineOptions, /*paced=*/true, &deviceLock);
+            engine->start();
+            // Off screen, sound is only of use to its log. A fake card has none.
+            if (!render || !options.soundLog.empty()) {
+                if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+                    sound = std::make_unique<Sound>(*engine, inputConfig.sound,
+                                                    options.engine.fakeCapture.empty() ? options.engine.input : "",
+                                                    options.engine.start, options.soundLog);
+                } else {
+                    std::fprintf(stderr, "Framaleon live: no sound: %s\n", SDL_GetError());
+                }
+            }
+        }
+        // A busy CPU should not make the presenter miss a vblank.
+        if (!SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH)) {
+            std::fprintf(stderr, "Framaleon live: presenter thread priority unchanged (%s)\n", SDL_GetError());
+        }
+        bool running = true, fullscreen = !options.fullscreen.empty();
+        const auto setFullscreen = [&](bool on) {
+            fullscreen = on;
+            SDL_SetWindowFullscreenMode(window, nullptr);
+            SDL_SetWindowFullscreen(window, fullscreen);
+        };
+        const auto saveSettings = [&] {
+            if (configPath.empty()) return;
+            writeUiConfig(ui.config(), config);
+            writeInputConfig(ui.input(), config);
+            if (engine) writeLiveSettings(engine->settings(), config);
+            if (!saveConfig(configPath, config)) {
+                std::fprintf(stderr, "Framaleon live: cannot write %s\n", configPath.c_str());
+            }
+        };
+        const auto apply = [&](const UiActions& actions) {
+            if (actions.quit) running = false;
+            if (actions.toggleFullscreen) setFullscreen(!fullscreen);
+            if (actions.inputChanged) {
+                if (engine) engine->setCapture(ui.input().capture);
+                if (sound) sound->configure(ui.input().sound);
+            }
+            if (actions.configChanged) saveSettings();
+        };
+        const double started = hostSeconds();
+        int64_t presents = 0, toggles = 0, cycles = 0;
+        // Detect VRR again after any change of refresh rate, output rate or fullscreen.
+        const double patternFps = 60.0 * options.engine.outputMultiple;
+        double patternStart = -1, pacingSince = hostSeconds(), lastDesired = -1;
+        VrrState vrr = VrrState::Unknown;
+        struct PacingKey {
+            double refresh = 0, output = 0;
+            bool fullscreen = false;
+            SyncMode mode = SyncMode::Auto;
+            bool operator==(const PacingKey&) const = default;
+        } pacingKey;
+        while (running) {
+            SDL_Event event;
+            UiActions actions;
+            while (SDL_PollEvent(&event)) {
+                if (window) {
+                    ImGui_ImplSDL3_ProcessEvent(&event);
+                } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                    io.AddMousePosEvent(event.motion.x, event.motion.y);   // off screen: the demo's pointer
+                } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                    io.AddMouseButtonEvent(event.button.button == SDL_BUTTON_LEFT ? 0 : 1, event.button.down);
+                }
+                ui.handleEvent(event, engine.get(), actions);
+                switch (event.type) {
+                case SDL_EVENT_QUIT:
+                case SDL_EVENT_WINDOW_CLOSE_REQUESTED: running = false; break;
+                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+                case SDL_EVENT_WINDOW_RESIZED:
+                case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+                case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: presenter.invalidate(); break;
+                case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+                case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+                    presenter.setRefresh(displayRefresh(window));
+                    presenter.invalidate();
+                    break;
+                case SDL_EVENT_AUDIO_DEVICE_ADDED:
+                    if (sound) sound->deviceAdded();
+                    break;
+                case SDL_EVENT_AUDIO_DEVICE_REMOVED:
+                    if (sound) sound->deviceRemoved(event.adevice.which);
+                    break;
+                default: break;
+                }
+            }
+            apply(actions);
+            if (options.seconds > 0 && hostSeconds() - started >= options.seconds) running = false;
+            if (options.toggleEvery > 0 && hostSeconds() - started >= options.toggleEvery * double(toggles + 1)) {
+                ++toggles;
+                setFullscreen(!fullscreen);
+            }
+            if (engine && options.cycleEvery > 0 && hostSeconds() - started >= options.cycleEvery * double(cycles + 1)) {
+                ++cycles;
+                if (cycles % 2) cycleMotionDetail(*engine);
+                else toggleHud(*engine);
+            }
+            if (engine && engine->finished()) running = false;
+            if (!running) break;
+            if (window && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) {
+                SDL_Delay(10);
+                continue;
+            }
+
+            const double outputFps = engine ? engine->outputFps() : patternFps;
+            const PacingKey key{presenter.refreshHz(), outputFps, fullscreen, ui.config().sync};
+            if (!(key == pacingKey)) {
+                pacingKey = key;
+                vrr = VrrState::Unknown;
+                pacingSince = hostSeconds();
+            }
+            const RefreshFit fit = fitRefresh(presenter.refreshHz(), outputFps);
+            presenter.setSync(chooseSync(ui.config().sync, fit, vrr), outputFps);
+            const double lead = presenter.handOverLead();
+            if (engine) {
+                engine->setRefreshesPerFrame(presenter.sync() == Sync::Refresh && fit.even ? fit.whole : 0);
+                engine->setHandOver(lead * 1e3, fullscreen && presenter.earlyWorks());
+            }
+            if (presenter.sync() == Sync::Frame && vrr == VrrState::Unknown && hostSeconds() - pacingSince > 1.0) {
+                std::vector<double> intervals;
+                for (const PresentSample& sample : presenter.history(10)) {
+                    if (sample.time > pacingSince + 1.0) intervals.push_back(sample.intervalMs);
+                }
+                vrr = detectVrr(intervals, outputFps, presenter.refreshHz());
+                if (vrr != VrrState::Unknown) {
+                    std::fprintf(stderr, "Framaleon live: VRR %s (%zu frames at %.2f fps on %.3f Hz)\n",
+                                 vrr == VrrState::Active ? "active" : "not active", intervals.size(), outputFps,
+                                 presenter.refreshHz());
+                }
+            }
+            double desired = -1;
+            if (presenter.sync() == Sync::Frame) {
+                // VRR: the display refreshes when the frame comes.
+                const double after = std::max(lastDesired, hostSeconds() - 0.5 / outputFps);
+                if (engine) {
+                    desired = engine->nextDue(after);
+                } else {
+                    if (patternStart < 0) patternStart = hostSeconds();
+                    desired = patternStart + (std::floor((after - patternStart) * patternFps + 1e-3) + 1) / patternFps;
+                }
+            }
+            const double target = presenter.beginFrame(desired);
+            if (desired > 0) lastDesired = target;
+            if (sound) ui.setSound(sound->status());
+            const double finishMs = engine ? engine->finishMs() : options.latchMs + lead * 1e3;
+            ui.setPacing(PacingInfo{presenter.sync(), vrr, outputFps, finishMs});
+            PresentContent content;
+            if (!engine) content.kind = "pattern";
+            if (demo && demoStart >= 0) {
+                demo->update(hostSeconds() - demoStart, window, ui, window ? io.DisplaySize.x : float(presenter.width()),
+                             window ? io.DisplaySize.y : float(presenter.height()));
+            }
+            // Give the statistics a second to fill in.
+            const bool checked = layout && layout->beforeFrame(ui, firstContent >= 0 && hostSeconds() - firstContent > 1.0);
+            if (demo || layout) probe::beginFrame(checked);
+            ui.beforeFrame();
+            ImGui_ImplVulkan_NewFrame();
+            if (window) {
+                ImGui_ImplSDL3_NewFrame();
+            } else {
+                io.DisplaySize = ImVec2(float(presenter.width()), float(presenter.height()));
+                io.DisplayFramebufferScale = ImVec2(1, 1);
+                io.DeltaTime = float(presenter.period());
+            }
+            if (demo) demo->beforeNewFrame();
+            ImGui::NewFrame();
+            if (options.pattern) {
+                int64_t frame = 0;
+                if (presenter.sync() == Sync::Frame && patternStart >= 0) {
+                    frame = std::llround((target - patternStart) * patternFps);
+                } else if (fit.even) {
+                    frame = presenter.targetVblank() / fit.whole;
+                } else {
+                    frame = int64_t(std::floor(double(presenter.targetVblank()) * patternFps / presenter.refreshHz() + 1e-6));
+                }
+                content.tick = frame;
+                drawPattern(frame, patternFps, presenter.targetVblank(), presents);
+            }
+            apply(ui.draw(context, presenter, engine.get(), fullscreen));
+            ImGui::Render();
+            if (demo || layout) probe::endFrame();
+            if (layout) layout->afterFrame(presenter, ui, checked);
+            if (engine) {
+                // If the frame due at this vblank is still rendering, wait for it until shortly before the vblank.
+                const double waited = hostSeconds();
+                if (engine->waitDue(target, target - engine->pickMs() / 1e3)) {
+                    presenter.addLatch((hostSeconds() - waited) * 1e3);
+                }
+                content = engine->pick(target);
+                engine->setWindowSize(presenter.width(), presenter.height());
+            }
+            presenter.endFrame(content);
+            if (engine && context.presentSharesQueue()) {
+                engine->setLastDraw(presenter.drawnAt(), presenter.drawnFor(),
+                                    presenter.sync() == Sync::Refresh ? presenter.period() : 0);
+            }
+            if (content.image && firstContent < 0) firstContent = hostSeconds();
+            if (demo && demoStart < 0 && firstContent >= 0) demoStart = hostSeconds();
+            if (demo && demoStart >= 0 && demo->over(hostSeconds() - demoStart)) running = false;
+            if (layout && layout->finished()) running = false;
+            ++presents;
+        }
+        sound.reset();
+        if (engine) {
+            // The next start begins with the delay that Auto found.
+            const EngineSnapshot last = engine->snapshot();
+            if (engine->settings().autoDelay && last.delaySettled && !configPath.empty()) {
+                config["latency.auto"] = "1";
+                config["latency.lookahead_ms"] = std::to_string(std::lround(last.lookaheadMs));
+                saveConfig(configPath, config);
+            }
+            engine->printSummary();
+            engine->stop();
+            status = engine->failed() ? 1 : 0;
+            if (layout && layout->violations() > 0) {
+                std::fprintf(stderr, "Framaleon live: layout check: %lld violations\n", (long long)layout->violations());
+                status = 2;
+            }
+        }
+        {
+            std::lock_guard lock(deviceLock);
+            vkDeviceWaitIdle(context.device());
+        }
+        ImGui_ImplVulkan_Shutdown();
+        if (window) ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+        const PresentStats shown = presenter.stats();
+        std::fprintf(stderr, "Framaleon live: %lld presents, %lld missed vblanks, interval p50 %.3f ms p99 %.3f ms\n",
+                     (long long)shown.presents, (long long)shown.missed, shown.intervalP50, shown.intervalP99);
+        engine.reset();
+    }
+    if (window) {
+        SDL_ShowCursor();   // the overlay may have hidden it
+        // Leave fullscreen while the window still exists. Otherwise SDL 3.2's X11 backend may query a window that the
+        // window manager has already destroyed, and the X error ends the process.
+        if (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) {
+            SDL_SetWindowFullscreen(window, false);
+            SDL_SyncWindow(window);
+        }
+        SDL_PumpEvents();
+        SDL_DestroyWindow(window);
+    }
+    SDL_Quit();
+    return status;
+}
+
+int listDevices() {
+    const auto cards = listCaptureDevices();
+    std::printf("Capture cards:%s\n", cards.empty() ? " none found" : "");
+    for (const CaptureDevice& card : cards) {
+        std::printf("  %s (%s)\n", card.name.c_str(), card.id.c_str());
+        ModeWish automatic;
+        const CaptureMode* chosen = chooseMode(card.modes, automatic, 1920, 1080);
+        for (const CaptureMode& mode : card.modes) {
+            std::printf("    %s%s\n", mode.name().c_str(), &mode == chosen ? "   (automatic)" : "");
+        }
+    }
+    if (!SDL_Init(SDL_INIT_AUDIO)) {
+        std::printf("Sound: %s\n", SDL_GetError());
+        return 0;
+    }
+    const auto inputs = Sound::inputs(), outputs = Sound::outputs();
+    std::printf("Sound inputs:%s\n", inputs.empty() ? " none found" : "");
+    for (const std::string& name : inputs) {
+        std::string owner;
+        for (const CaptureDevice& card : cards) {
+            if (matchSoundDevice(inputs, card.soundName, card.name) == name) owner = "   (" + card.name + ")";
+        }
+        std::printf("  %s%s\n", name.c_str(), owner.c_str());
+    }
+    std::printf("Sound outputs:%s\n", outputs.empty() ? " none found" : "");
+    for (const std::string& name : outputs) std::printf("  %s\n", name.c_str());
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        std::printf("Screens:\n");
+        int number = 0;
+        for (const Screen& screen : screens()) {
+            const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(screen.id);
+            std::printf("  %d: %s, %dx%d, %.0f Hz\n", ++number, screen.name.c_str(), mode ? mode->w : 0, mode ? mode->h : 0,
+                        mode ? double(mode->refresh_rate) : 0.0);
+        }
+    }
+    SDL_Quit();
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    writeMessagesAtOnce();
+    useOwnVulkanDriver();
+    try {
+        const AppOptions options = parseOptions(argc, argv);
+        if (options.demoCheck) {
+            const DemoScript script(options.demoScript);
+            script.print(stdout);
+            const auto problems = script.problems();
+            for (const auto& problem : problems) std::fprintf(stderr, "Framaleon live: demo script: %s\n", problem.c_str());
+            return problems.empty() ? 0 : 1;
+        }
+        if (options.listDevices) return listDevices();
+        if (options.headless) return runHeadless(options);
+#ifdef _WIN32
+        // Started with a double click, Windows opens a console just for this program.
+        DWORD process;
+        if (GetConsoleProcessList(&process, 1) == 1) FreeConsole();
+#endif
+        return runWindowed(options);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "Framaleon live: %s\n", error.what());
+        return 1;
+    }
+}

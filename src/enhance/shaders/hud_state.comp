@@ -1,0 +1,24 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The HUD tracker's update on its own, for frames before the network's first pair.
+layout(local_size_x = 16, local_size_y = 16) in;
+#include "hud_common.glsl"
+#include "hud_track.glsl"
+
+layout(set = 0, binding = 5) uniform sampler2D previousFrame;
+layout(set = 0, binding = 6) uniform sampler2D newest;
+layout(set = 0, binding = 14, rg16f) uniform image2D state;
+layout(push_constant) uniform Params { uint width, height; } p;
+
+void main() {
+    const ivec2 last = ivec2(p.width, p.height) - 1, origin = ivec2(gl_WorkGroupID.xy) * kTile - kMargin;
+    for (int i = int(gl_LocalInvocationIndex); i < kSide * kSide; i += 256) {
+        const ivec2 t = ivec2(i % kSide, i / kSide), at = clamp(origin + t, ivec2(0), last);
+        storeTrackTexel(t, texelFetch(newest, at, 0).rgb, texelFetch(previousFrame, at, 0).rgb);
+    }
+    barrier();
+    const ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x > last.x || q.y > last.y) return;
+    imageStore(state, q, vec4(roundHalf(trackedState(q - origin, imageLoad(state, q).xy)), 0.0, 0.0));
+}

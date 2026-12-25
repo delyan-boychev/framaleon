@@ -1,0 +1,93 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// Stride-2 3x3 convolution with zero padding, then LeakyReLU(0.2). A workgroup computes 16x8 pixels of 32 channels.
+// Shared memory holds even columns first, so that neighbouring invocations read neighbouring values.
+// Weights: [32 outputs][input / 4][tap 9], then the biases.
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint INPUTS4 = 1;    // input channels / 4
+layout(constant_id = 1) const uint OUTPUTS4 = 8;   // output channels / 4
+#include "common.glsl"
+
+layout(std430, set = 0, binding = 0) readonly buffer Input { uvec2 source[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Weights { vec4 weights[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Output { uvec2 destination[]; };
+layout(push_constant) uniform Params { uint inWidth, inHeight, outWidth, outHeight, weightBase, biasBase; } p;
+
+const uint THREADS = 128u, TILE_W = 16u, TILE_H = 8u, OUTPUTS = 32u;
+const uint SPAN_W = 2u * TILE_W + 1u, SPAN_H = 2u * TILE_H + 1u, SPAN = SPAN_W * SPAN_H;
+const uint WEIGHT_COUNT = 9u * OUTPUTS, WEIGHT_BASE = SPAN;
+const uint SPAN_LOADS = (SPAN + THREADS - 1u) / THREADS, WEIGHT_LOADS = (WEIGHT_COUNT + THREADS - 1u) / THREADS;
+shared vec4 shared_[SPAN + WEIGHT_COUNT];
+
+uint spanColumn(uint x) { return (x & 1u) * (SPAN_W / 2u + 1u) + (x >> 1u); }
+
+void load(uint c, ivec2 origin, uint inPlane, uint block, out uvec2 texels[SPAN_LOADS], out vec4 weight[WEIGHT_LOADS]) {
+    const uint t = gl_LocalInvocationIndex;
+    [[unroll]] for (uint n = 0u; n < SPAN_LOADS; ++n) {
+        const uint i = t + n * THREADS;
+        const ivec2 q = origin + ivec2(i % SPAN_W, i / SPAN_W);
+        const bool inside = i < SPAN && q.x >= 0 && q.y >= 0 && q.x < int(p.inWidth) && q.y < int(p.inHeight);
+        texels[n] = inside ? source[c * inPlane + uint(q.y) * p.inWidth + uint(q.x)] : uvec2(0u);
+    }
+    [[unroll]] for (uint n = 0u; n < WEIGHT_LOADS; ++n) {
+        const uint i = min(t + n * THREADS, WEIGHT_COUNT - 1u);
+        weight[n] = weights[p.weightBase + (block * INPUTS4 + c) * WEIGHT_COUNT + i];
+    }
+}
+
+void main() {
+    const uint t = gl_LocalInvocationIndex;
+    const uvec2 tileOrigin = gl_WorkGroupID.xy * uvec2(TILE_W, TILE_H);
+    const ivec2 origin = ivec2(2u * tileOrigin) - 1;
+    const uint block = gl_WorkGroupID.z;
+    const uint x = t & 15u, y0 = (t >> 4u) & 1u, outputs8 = t >> 5u;
+    const uint inPlane = p.inWidth * p.inHeight;
+
+    float sum[4][8];
+    [[unroll]] for (uint j = 0u; j < 4u; ++j)
+        [[unroll]] for (uint o = 0u; o < 8u; ++o) sum[j][o] = 0.0;
+
+    // Load the next group before computing this one, so the latency overlaps.
+    uvec2 texels[SPAN_LOADS];
+    vec4 weight[WEIGHT_LOADS];
+    load(0u, origin, inPlane, block, texels, weight);
+    for (uint c = 0u; c < INPUTS4; ++c) {
+        barrier();   // the previous group's products are done with shared memory
+        [[unroll]] for (uint n = 0u; n < SPAN_LOADS; ++n) {
+            const uint i = t + n * THREADS;
+            if (i < SPAN) shared_[(i / SPAN_W) * SPAN_W + spanColumn(i % SPAN_W)] = unpackTexel(texels[n]);
+        }
+        [[unroll]] for (uint n = 0u; n < WEIGHT_LOADS; ++n) {
+            if (t + n * THREADS < WEIGHT_COUNT) shared_[WEIGHT_BASE + t + n * THREADS] = weight[n];
+        }
+        barrier();
+        if (c + 1u < INPUTS4) load(c + 1u, origin, inPlane, block, texels, weight);
+        [[unroll]] for (uint tap = 0u; tap < 9u; ++tap) {
+            const uint kx = tap % 3u, ky = tap / 3u;
+            vec4 w[8];
+            [[unroll]] for (uint o = 0u; o < 8u; ++o) w[o] = shared_[WEIGHT_BASE + tap * OUTPUTS + outputs8 * 8u + o];
+            const uint column = spanColumn(2u * x + kx);
+            [[unroll]] for (uint j = 0u; j < 4u; ++j) {
+                const vec4 v = shared_[(2u * (y0 + 2u * j) + ky) * SPAN_W + column];
+                [[unroll]] for (uint o = 0u; o < 8u; ++o) {
+                    sum[j][o] = fma(v.w, w[o].w, fma(v.z, w[o].z, fma(v.y, w[o].y, fma(v.x, w[o].x, sum[j][o]))));
+                }
+            }
+        }
+    }
+
+    const uint group = block * (OUTPUTS / 4u) + outputs8 * 2u;  // first of two output groups
+    if (group >= OUTPUTS4) return;  // padding past the layer's outputs
+    const vec4 bias0 = weights[p.biasBase + group], bias1 = weights[p.biasBase + group + 1u];
+    const uint outPlane = p.outWidth * p.outHeight;
+    [[unroll]] for (uint j = 0u; j < 4u; ++j) {
+        const uvec2 q = tileOrigin + uvec2(x, y0 + 2u * j);
+        if (q.x >= p.outWidth || q.y >= p.outHeight) continue;
+        const uint pixel = q.y * p.outWidth + q.x;
+        destination[group * outPlane + pixel] =
+            packTexel(leaky(vec4(sum[j][0], sum[j][1], sum[j][2], sum[j][3]) + bias0));
+        destination[(group + 1u) * outPlane + pixel] =
+            packTexel(leaky(vec4(sum[j][4], sum[j][5], sum[j][6], sum[j][7]) + bias1));
+    }
+}

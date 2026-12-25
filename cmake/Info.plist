@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>org.framaleon.live</string>
+    <key>CFBundleName</key>
+    <string>Framaleon</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSCameraUsageDescription</key>
+    <string>Framaleon shows the picture of your capture card. macOS treats the card as a camera.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Framaleon plays the sound of your capture card. macOS treats it as a microphone.</string>
+</dict>
+</plist>

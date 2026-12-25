@@ -1,0 +1,129 @@
+name: Downloads
+
+# Makes the ready-made downloads. A tag such as v1.0.0 also puts them into a draft release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Debian 13
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 30
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - run: |
+          echo 'APT::Get::Assume-Yes "true";' > /etc/apt/apt.conf.d/90yes
+          apt-get update && apt-get install ca-certificates git sudo python3
+      - uses: actions/checkout@v7
+      - name: Install and build as the README says
+        run: |
+          awk '/^On Debian 13/ {found = 1} found && /^```$/ {exit} code {print} found && /^```sh$/ {code = 1}' README.md > install.sh
+          sh -e install.sh
+          python3 scripts/package.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+
+  linux-try:
+    name: Debian 13, installed
+    needs: linux
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+      - run: apt-get update && apt-get install -y ./framaleon_*.deb mesa-vulkan-drivers
+      - run: |
+          cd /
+          framaleon --version
+          framaleon-live --version
+          FRAMALEON_ALLOW_SOFTWARE=1 framaleon-live --config none --pattern --render-to none --seconds 2
+
+  macos:
+    name: macOS
+    # The oldest macOS the app is for, with a compiler that knows all of C++20.
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+      - run: brew install cmake ninja pkgconf glslang vulkan-headers vulkan-loader molten-vk sdl3 ffmpeg dylibbundler
+      - run: pipx install dmgbuild
+      - run: python3 scripts/build.py --jobs 3
+      - run: python3 scripts/package.py
+        timeout-minutes: 10
+      - name: Try it without Homebrew's libraries
+        run: |
+          hdiutil attach dist/*.dmg -mountpoint "$PWD/try" -nobrowse
+          program=try/Framaleon.app/Contents/MacOS/framaleon-live
+          DYLD_PRINT_LIBRARIES=1 $program --version 2> loaded.txt
+          if grep "$(brew --prefix)" loaded.txt; then exit 1; fi
+          sw_vers
+          for file in $program try/Framaleon.app/Contents/Frameworks/*; do
+            echo "$(basename $file) $(otool -l $file | awk '$1 == "minos" {print $2; exit}')"
+          done | tee oldest.txt
+          awk '$2 + 0 > 15 {print "needs a newer macOS:", $0; bad = 1} END {exit bad}' oldest.txt
+          DYLD_PRINT_LIBRARIES=1 $program --config none --pattern --mute --render-to none --seconds 2 2> loaded.txt
+          grep "Framaleon live" loaded.txt
+          if grep "$(brew --prefix)" loaded.txt; then exit 1; fi
+          hdiutil detach try
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/build-windows
+      - run: python scripts/package.py
+      - name: Try it without the build tools
+        shell: cmd
+        run: |
+          7z x dist\*.zip -otry > nul || exit /b
+          set PATH=%SystemRoot%\System32
+          try\Framaleon\framaleon-live.exe --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: [linux, linux-try, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          test "$(python3 framaleon.py --version)" = "Framaleon ${TAG#v}"
+          cd dist
+          sha256sum * > SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "Framaleon ${TAG#v}" --notes-file ../CHANGELOG.md *

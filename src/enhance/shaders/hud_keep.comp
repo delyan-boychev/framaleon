@@ -1,0 +1,106 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// How much of the network's weight may stay, per pixel (0..1).
+//   guard: drops a hold where RIFE is the more consistent source, unless a still pattern is visible there
+//   rule:  where the world moves, a hold needs nearby evidence of pixels that stayed fixed
+layout(local_size_x = 16, local_size_y = 16) in;
+#include "hud_common.glsl"
+#include "hud_warp.glsl"
+
+layout(set = 0, binding = 5) uniform sampler2D old;
+layout(set = 0, binding = 6) uniform sampler2D newest;
+layout(set = 0, binding = 7) uniform sampler2D guardTerms;   // sure, excess, change, moves
+layout(set = 0, binding = 8) uniform sampler2D evidence;     // F, L
+layout(set = 0, binding = 12, r16f) uniform writeonly image2D keep;
+layout(push_constant) uniform Params {
+    uint width, height;
+    vec2 relative, confident, flatness, exempt;   // the guard's (low, high) per ramp
+    vec2 supportMean, supportPeak;                // the rule's
+} p;
+
+const int kHeld = 3, kHeldSide = 16 + 2 * kHeld;          // the held picture's range: 7x7
+const int kMean = 4, kPeak = 2, kSide = 16 + 2 * kMean;   // F: the mean over 9x9, the largest over 5x5
+shared vec3 held_[kHeldSide][kHeldSide];
+shared vec3 low_[kHeldSide][16], high_[kHeldSide][16];
+shared float fixed_[kSide][kSide];
+shared vec2 rows_[kSide][16];
+shared uint needs_;   // bit 0: a pixel's confident term, bit 1: the rule
+
+void main() {
+    const ivec2 q = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy);
+    const ivec2 size = ivec2(p.width, p.height), last = size - 1;
+    const bool inside = q.x <= last.x && q.y <= last.y;
+    const int index = int(gl_LocalInvocationIndex);
+    if (index == 0) needs_ = 0u;
+    const vec4 terms = inside ? texelFetch(guardTerms, q, 0) : vec4(0.0);
+    const float confident = ramp(terms.x, p.confident.x, p.confident.y);
+    barrier();
+    const uint mine = (confident > 0.0 ? 1u : 0u) | (terms.w > 0.0 ? 2u : 0u);
+    if (mine != 0u) atomicOr(needs_, mine);
+    barrier();
+    const uint needs = needs_;
+    float result = 1.0 - ramp(terms.y, p.relative.x, p.relative.y);
+    if ((needs & 1u) != 0u) {
+        const ivec2 origin = ivec2(gl_WorkGroupID.xy) * 16 - kHeld;
+        for (int i = index; i < kHeldSide * kHeldSide; i += 256) {
+            const ivec2 t = ivec2(i % kHeldSide, i / kHeldSide), at = clamp(origin + t, ivec2(0), last);
+            held_[t.y][t.x] = texelFetch(old, at, 0).rgb + texelFetch(newest, at, 0).rgb;
+        }
+        barrier();
+        for (int i = index; i < kHeldSide * 16; i += 256) {
+            const int y = i / 16, x = i % 16;
+            vec3 low = held_[y][x], high = low;
+            for (int k = 1; k <= 2 * kHeld; ++k) {
+                low = min(low, held_[y][x + k]);
+                high = max(high, held_[y][x + k]);
+            }
+            low_[y][x] = low;
+            high_[y][x] = high;
+        }
+        barrier();
+        if (confident > 0.0) {
+            vec3 low = low_[l.y][l.x], high = high_[l.y][l.x];
+            for (int k = 1; k <= 2 * kHeld; ++k) {
+                low = min(low, low_[l.y + k][l.x]);
+                high = max(high, high_[l.y + k][l.x]);
+            }
+            const float structure = ramp(maxOf(high - low) * 0.5, p.flatness.x, p.flatness.y);
+            const float inPlace = 1.0 - ramp(terms.z, p.exempt.x, p.exempt.y);
+            result *= 1.0 - confident * (1.0 - structure * inPlace);
+        }
+    }
+    if ((needs & 2u) != 0u) {
+        const ivec2 origin = ivec2(gl_WorkGroupID.xy) * 16 - kMean;
+        for (int i = index; i < kSide * kSide; i += 256) {
+            const ivec2 t = ivec2(i % kSide, i / kSide), at = origin + t;
+            const bool in_ = all(greaterThanEqual(at, ivec2(0))) && all(lessThanEqual(at, last));
+            fixed_[t.y][t.x] = in_ ? max(texelFetch(evidence, at, 0).r, 0.0) : 0.0;
+        }
+        barrier();
+        for (int i = index; i < kSide * 16; i += 256) {
+            const int y = i / 16, x = i % 16;
+            float sum = 0.0, peak = 0.0;
+            for (int k = 0; k <= 2 * kMean; ++k) {
+                const float v = fixed_[y][x + k];
+                sum += v;
+                if (abs(k - kMean) <= kPeak) peak = max(peak, v);
+            }
+            rows_[y][x] = vec2(sum, peak);
+        }
+        barrier();
+        if (terms.w > 0.0) {
+            float sum = 0.0, peak = 0.0;
+            for (int k = 0; k <= 2 * kMean; ++k) {
+                const vec2 v = rows_[l.y + k][l.x];
+                sum += v.x;
+                if (abs(k - kMean) <= kPeak) peak = max(peak, v.y);
+            }
+            const ivec2 count = min(q + kMean, last) - max(q - kMean, ivec2(0)) + 1;
+            const float support = max(ramp(sum / float(count.x * count.y), p.supportMean.x, p.supportMean.y),
+                                      ramp(peak, p.supportPeak.x, p.supportPeak.y));
+            result *= 1.0 - terms.w * (1.0 - support);
+        }
+    }
+    if (inside) imageStore(keep, q, vec4(result));
+}

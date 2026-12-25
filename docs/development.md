@@ -1,0 +1,46 @@
+# Building and tests
+
+`python3 scripts/build.py --help` shows the build options. Plain CMake works too:
+
+```sh
+cmake -S . -B build -G Ninja && cmake --build build
+```
+
+`python3 scripts/package.py` makes the ready-made download for your system from the finished build, in `dist/`. GitHub makes all
+three when a tag such as `v1.0.0` is pushed, and puts them into a draft release.
+
+The tests need numpy, FFmpeg and a Vulkan device. Some also need Mesa's software Vulkan driver (`mesa-vulkan-drivers`) or
+`xvfb-run`, and are skipped without them:
+
+```sh
+python3 -m unittest discover -s tests
+```
+
+The live app's tests run on the software driver. `FRAMALEON_TEST_GPU=1` runs them on the graphics card instead, and adds
+the ones that need real time.
+
+GitHub runs the tests on every push, and `scripts/check_repo.py`, which checks the files themselves: every file that is not
+text has to be listed there, and the test pictures have to be the ones that `tests/make_scene.py` draws.
+
+| Folder | |
+|---|---|
+| `src/live` | the live app: capture, sound, timing, display, settings |
+| `src/rife`, `src/enhance` | frame generation and HUD protection, with their shaders |
+| `src/post`, `src/color`, `src/vk` | upscaling and sharpening, colour conversion, Vulkan helpers |
+| `src/worker.cpp`, `framaleon.py` | video files |
+| `models` | the networks' weights |
+| `tests` | tests, and their data |
+| `third_party` | code from other projects |
+
+These environment variables help with testing:
+
+| Variable | |
+|---|---|
+| `FRAMALEON_VK_VALIDATION=PREFIX` | write Vulkan validation messages to `PREFIX-<pid>.log` |
+| `FRAMALEON_HUD_PATH=native\|virtual\|shared` | how the HUD network uses the GPU's subgroups |
+| `FRAMALEON_HUD_WEIGHTS=FILE` | other HUD network weights |
+| `FRAMALEON_RIFE_KERNELS=N` | always use RIFE's kernel option N instead of timing them at startup |
+| `FRAMALEON_RIFE_BITS=16\|32` | what RIFE precision Auto means, also for the test tools |
+| `FRAMALEON_PROFILE_RIFE=1` | print the times and the choice of RIFE's kernels |
+| `FRAMALEON_VRAM_CHECK=0` | start even if the video memory looks too small |
+| `FRAMALEON_ALLOW_SOFTWARE=1` | accept a software Vulkan device |

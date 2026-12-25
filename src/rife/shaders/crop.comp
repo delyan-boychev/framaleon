@@ -1,0 +1,17 @@
+#version 450
+// Crops the padded network's flow and mask to the flow size.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, set = 0, binding = 0) writeonly buffer FlowOut { vec4 flowOut[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer MaskOut { float maskOut[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Flow { vec4 flow[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Mask { float maskLogit[]; };
+layout(push_constant) uniform Params { uint netWidth, flowWidth, flowHeight; } p;
+
+void main() {
+    const uvec2 d = gl_GlobalInvocationID.xy;
+    if (d.x >= p.flowWidth || d.y >= p.flowHeight) return;
+    const uint from = d.y * p.netWidth + d.x, to = d.y * p.flowWidth + d.x;
+    flowOut[to] = flow[from];
+    maskOut[to] = maskLogit[from];
+}

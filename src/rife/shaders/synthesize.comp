@@ -1,0 +1,140 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Warps both full-size frames by the upsampled flow and blends them with the mask.
+// overlay: a sample that lands on it gives its weight to the other frame; when both do, the pixel stays unwarped.
+// hold: mixes in the unwarped second frame.
+// scale0, scale1: each frame's motion relative to the estimate, for a frame at another time.
+layout(local_size_x = 16, local_size_y = 16) in;
+#include "common.glsl"
+
+layout(std430, set = 0, binding = 2) readonly buffer Flow { vec4 flow[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Mask { float maskLogit[]; };
+layout(set = 0, binding = 5) uniform sampler2D frame0;
+layout(set = 0, binding = 6) uniform sampler2D frame1;
+layout(set = 0, binding = 7, rgba8) uniform writeonly image2D outputFrame;
+layout(set = 0, binding = 8) uniform sampler2D overlay;
+layout(set = 0, binding = 9) uniform sampler2D hold;
+layout(push_constant) uniform Params { uint frameWidth, frameHeight, netWidth, netHeight, useOverlay, useHold; float scale0, scale1; } p;
+
+// Bilinear sample at q + offset, clamped to the edge.
+vec2 sampleUv(ivec2 q, vec2 offset) { return (vec2(q) + offset + 0.5) / vec2(p.frameWidth, p.frameHeight); }
+
+#ifdef RIFE_SYNTH_OPTIONS
+// 0 bilinear, 1 Catmull-Rom, 2 Keys (a = -0.75), 3 Catmull-Rom without clamping, 4 and 5 as 1 and 2 with 5 fetches,
+// 6 as 5 with a = -1.5, which keeps the most detail. Clamping to the 2x2 nearest texels prevents ringing.
+layout(constant_id = 0) const uint WARP_SAMPLER = 0u;
+
+// Keys' cubic weights for the taps at -1, 0, 1 and 2. a = -0.5 is Catmull-Rom.
+vec4 cubicWeights(float t, float a) {
+    const float t2 = t * t, t3 = t2 * t;
+    return vec4(a * (t3 - 2.0 * t2 + t), (a + 2.0) * t3 - (a + 3.0) * t2 + 1.0,
+                -(a + 2.0) * t3 + (2.0 * a + 3.0) * t2 - a * t, a * (t2 - t3));
+}
+
+// Filters one channel of the 4x4 texels. low and high are its range over the 2x2 nearest texels.
+float cubicChannel(sampler2D frame, vec2 base, vec2 size, vec4 wx, vec4 wy, int c, out float low, out float high) {
+    // A gather returns (i, j+1), (i+1, j+1), (i+1, j), (i, j).
+    vec4 g00, g10, g01, g11;
+    const vec2 uv00 = (base + 1.0) / size, uv10 = (base + vec2(3.0, 1.0)) / size;
+    const vec2 uv01 = (base + vec2(1.0, 3.0)) / size, uv11 = (base + 3.0) / size;
+    if (c == 0) {
+        g00 = textureGather(frame, uv00, 0); g10 = textureGather(frame, uv10, 0);
+        g01 = textureGather(frame, uv01, 0); g11 = textureGather(frame, uv11, 0);
+    } else if (c == 1) {
+        g00 = textureGather(frame, uv00, 1); g10 = textureGather(frame, uv10, 1);
+        g01 = textureGather(frame, uv01, 1); g11 = textureGather(frame, uv11, 1);
+    } else {
+        g00 = textureGather(frame, uv00, 2); g10 = textureGather(frame, uv10, 2);
+        g01 = textureGather(frame, uv01, 2); g11 = textureGather(frame, uv11, 2);
+    }
+    low = min(min(g00.y, g10.x), min(g01.z, g11.w));
+    high = max(max(g00.y, g10.x), max(g01.z, g11.w));
+    return dot(wy, vec4(dot(wx, vec4(g00.w, g00.z, g10.w, g10.z)), dot(wx, vec4(g00.x, g00.y, g10.x, g10.y)),
+                        dot(wx, vec4(g01.w, g01.z, g11.w, g11.z)), dot(wx, vec4(g01.x, g01.y, g11.x, g11.y))));
+}
+
+// 5 bilinear fetches: the 9-tap form without its corner taps, whose weights are below 0.006 (0.04 with a = -1.5).
+vec3 sampleWarp5(sampler2D frame, vec2 b, vec4 wx, vec4 wy) {
+    const vec2 size = vec2(p.frameWidth, p.frameHeight);
+    const vec2 w12 = vec2(wx.y + wx.z, wy.y + wy.z), at12 = b + vec2(wx.z, wy.z) / w12 + 0.5;
+    const vec2 at0 = b - 0.5, at3 = b + 2.5;
+    const float c0 = w12.x * wy.x, c1 = wx.x * w12.y, c2 = w12.x * w12.y, c3 = wx.w * w12.y, c4 = w12.x * wy.w;
+    const vec3 sum = textureLod(frame, vec2(at12.x, at0.y) / size, 0.0).rgb * c0 +
+                     textureLod(frame, vec2(at0.x, at12.y) / size, 0.0).rgb * c1 +
+                     textureLod(frame, at12 / size, 0.0).rgb * c2 +
+                     textureLod(frame, vec2(at3.x, at12.y) / size, 0.0).rgb * c3 +
+                     textureLod(frame, vec2(at12.x, at3.y) / size, 0.0).rgb * c4;
+    const vec2 corner = (b + 1.0) / size;
+    const vec4 r = textureGather(frame, corner, 0), g = textureGather(frame, corner, 1),
+               bl = textureGather(frame, corner, 2);
+    const vec3 low = vec3(min(min(r.x, r.y), min(r.z, r.w)), min(min(g.x, g.y), min(g.z, g.w)),
+                          min(min(bl.x, bl.y), min(bl.z, bl.w)));
+    const vec3 high = vec3(max(max(r.x, r.y), max(r.z, r.w)), max(max(g.x, g.y), max(g.z, g.w)),
+                           max(max(bl.x, bl.y), max(bl.z, bl.w)));
+    return clamp(sum / (c0 + c1 + c2 + c3 + c4), low, high);
+}
+
+vec3 sampleWarp(sampler2D frame, ivec2 q, vec2 offset) {
+    const vec2 x = vec2(q) + offset, b = floor(x), t = x - b;
+    const float a = WARP_SAMPLER == 6u ? -1.5 : WARP_SAMPLER == 2u || WARP_SAMPLER == 5u ? -0.75 : -0.5;
+    const vec4 wx = cubicWeights(t.x, a), wy = cubicWeights(t.y, a);
+    if (WARP_SAMPLER >= 4u) return sampleWarp5(frame, b, wx, wy);
+    const vec2 size = vec2(p.frameWidth, p.frameHeight);
+    vec3 sum, low, high;
+    sum.r = cubicChannel(frame, b - 1.0, size, wx, wy, 0, low.r, high.r);
+    sum.g = cubicChannel(frame, b - 1.0, size, wx, wy, 1, low.g, high.g);
+    sum.b = cubicChannel(frame, b - 1.0, size, wx, wy, 2, low.b, high.b);
+    return WARP_SAMPLER == 3u ? sum : clamp(sum, low, high);
+}
+#endif
+
+vec3 warp(bool second, ivec2 q, vec2 offset) {
+#ifdef RIFE_SYNTH_OPTIONS
+    if (WARP_SAMPLER != 0u) return second ? sampleWarp(frame1, q, offset) : sampleWarp(frame0, q, offset);
+#endif
+    const vec2 uv = sampleUv(q, offset);
+    return second ? textureLod(frame1, uv, 0.0).rgb : textureLod(frame0, uv, 0.0).rgb;
+}
+
+void main() {
+    uvec2 d = gl_GlobalInvocationID.xy;
+    if (d.x >= p.frameWidth || d.y >= p.frameHeight) return;
+    vec2 ratio = vec2(p.netWidth, p.netHeight) / vec2(p.frameWidth, p.frameHeight);
+    int x0, y0;
+    float ax, ay;
+    linearTap(d.x, ratio.x, p.netWidth, x0, ax);
+    linearTap(d.y, ratio.y, p.netHeight, y0, ay);
+    vec4 f = vec4(0.0);
+    float m = 0.0;
+    for (int j = 0; j < 4; ++j) {
+        ivec2 q = ivec2(min(x0 + (j & 1), int(p.netWidth) - 1), min(y0 + (j >> 1), int(p.netHeight) - 1));
+        float w = ((j & 1) != 0 ? ax : 1.0 - ax) * ((j >> 1) != 0 ? ay : 1.0 - ay);
+        uint i = uint(q.y) * p.netWidth + uint(q.x);
+        f += w * flow[i];
+        m += w * sigmoid(maskLogit[i]);
+    }
+    f *= vec4(1.0 / ratio, 1.0 / ratio);
+    if (p.scale0 != 1.0 || p.scale1 != 1.0) f *= vec4(p.scale0, p.scale0, p.scale1, p.scale1);
+    ivec2 q = ivec2(d);
+    float w0 = m, w1 = 1.0 - m, held = 0.0;
+    if (p.useOverlay != 0u) {
+        const float o0 = textureLod(overlay, sampleUv(q, f.xy), 0.0).r, o1 = textureLod(overlay, sampleUv(q, f.zw), 0.0).r;
+        const float a = w0 * (1.0 - o0), b = w1 * (1.0 - o1);
+        if (a + b > 1e-3) {
+            w0 = a / (a + b);
+            w1 = b / (a + b);
+        }
+        held = o0 * o1;
+        if (p.useHold != 0u) held = max(held, texelFetch(overlay, q, 0).r);
+    }
+    vec3 c = warp(false, q, f.xy) * w0 + warp(true, q, f.zw) * w1;
+    // The overlay hides the scene in both frames, so keep the unwarped pixel.
+    if (held > 0.0) c = mix(c, warp(false, q, vec2(0.0)) * m + warp(true, q, vec2(0.0)) * (1.0 - m), held);
+    if (p.useHold != 0u) {
+        const ivec2 size = ivec2(p.frameWidth, p.frameHeight);
+        const float w = textureSize(hold, 0) == size ? texelFetch(hold, q, 0).r
+                                                     : textureLod(hold, (vec2(q) + 0.5) / vec2(size), 0.0).r;
+        if (w > 0.0) c = mix(c, texelFetch(frame1, q, 0).rgb, w);
+    }
+    imageStore(outputFrame, q, vec4(c, 1.0));
+}

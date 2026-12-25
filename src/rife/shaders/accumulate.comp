@@ -1,0 +1,39 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Upsamples a block's output to the network size and adds it to the running flow and mask.
+layout(local_size_x = 16, local_size_y = 16) in;
+#include "common.glsl"
+
+layout(std430, set = 0, binding = 0) readonly buffer Shuffled { vec4 shuffled[]; };
+layout(std430, set = 0, binding = 2) buffer Flow { vec4 flow[]; };
+layout(std430, set = 0, binding = 3) buffer Mask { float mask[]; };
+layout(push_constant) uniform Params { uint netWidth, netHeight, width, height, scale, first; } p;
+
+void main() {
+    uvec2 d = gl_GlobalInvocationID.xy;
+    if (d.x >= p.netWidth || d.y >= p.netHeight) return;
+    int x0, y0;
+    float ax, ay;
+    float inverse = 1.0 / float(p.scale);
+    linearTap(d.x, inverse, p.width, x0, ax);
+    linearTap(d.y, inverse, p.height, y0, ay);
+    vec4 f = vec4(0.0);
+    float m = 0.0;
+    for (int j = 0; j < 4; ++j) {
+        ivec2 q = ivec2(min(x0 + (j & 1), int(p.width) - 1), min(y0 + (j >> 1), int(p.height) - 1));
+        float w = ((j & 1) != 0 ? ax : 1.0 - ax) * ((j >> 1) != 0 ? ay : 1.0 - ay);
+        if (w == 0.0) continue;
+        uint i = 2u * (uint(q.y) * p.width + uint(q.x));
+        f += w * shuffled[i];
+        m += w * shuffled[i + 1u].x;
+    }
+    uint o = d.y * p.netWidth + d.x;
+    f *= float(p.scale);
+    if (p.first != 0u) {
+        flow[o] = f;
+        mask[o] = m;
+    } else {
+        flow[o] += f;
+        mask[o] += m;
+    }
+}

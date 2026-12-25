@@ -1,0 +1,36 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Mean motion of the 9x9 cells around each cell. Rows first, then columns.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 5) uniform sampler2D cells;
+layout(set = 0, binding = 12, r16f) uniform writeonly image2D around;
+layout(push_constant) uniform Params { uint width, height; } p;
+
+const int kRadius = 4, kSide = 16 + 2 * kRadius;
+shared float tile_[kSide][kSide];
+shared float rows_[kSide][16];
+
+void main() {
+    const ivec2 q = ivec2(gl_GlobalInvocationID.xy), size = ivec2(p.width, p.height);
+    const ivec2 origin = ivec2(gl_WorkGroupID.xy) * 16 - kRadius;
+    for (int i = int(gl_LocalInvocationIndex); i < kSide * kSide; i += 256) {
+        const ivec2 t = ivec2(i % kSide, i / kSide), at = origin + t;
+        const bool inside = all(greaterThanEqual(at, ivec2(0))) && all(lessThan(at, size));
+        tile_[t.y][t.x] = inside ? texelFetch(cells, at, 0).r : 0.0;
+    }
+    barrier();
+    for (int i = int(gl_LocalInvocationIndex); i < kSide * 16; i += 256) {
+        const int y = i / 16, x = i % 16;
+        float sum = 0.0;
+        for (int k = 0; k <= 2 * kRadius; ++k) sum += tile_[y][x + k];
+        rows_[y][x] = sum;
+    }
+    barrier();
+    if (q.x >= size.x || q.y >= size.y) return;
+    const ivec2 l = ivec2(gl_LocalInvocationID.xy);
+    float sum = 0.0;
+    for (int k = 0; k <= 2 * kRadius; ++k) sum += rows_[l.y + k][l.x];
+    const ivec2 count = min(q + kRadius, size - 1) - max(q - kRadius, ivec2(0)) + 1;
+    imageStore(around, q, vec4(sum / float(count.x * count.y)));
+}

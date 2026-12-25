@@ -1,0 +1,33 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One axis of a separable Lanczos-3 resample: axis 0 scales the width, axis 1 the height.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform texture2D source;
+layout(set = 0, binding = 48) uniform sampler pointSampler;
+layout(set = 0, binding = 16) writeonly uniform image2D destination;
+layout(push_constant) uniform Params { uint axis; };
+
+float sinc(float x) {
+    const float pi = 3.141592653589793;
+    return abs(x) < 0.0001 ? 1.0 : sin(pi * x) / (pi * x);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dstSize = imageSize(destination);
+    if (any(greaterThanEqual(pixel, dstSize))) return;
+    ivec2 srcSize = textureSize(sampler2D(source, pointSampler), 0);
+    float position = (float(pixel[axis]) + 0.5) * float(srcSize[axis]) / float(dstSize[axis]) - 0.5;
+    int center = int(floor(position));
+    vec4 sum = vec4(0.0);
+    float totalWeight = 0.0;
+    ivec2 tap = pixel;
+    for (int i = -2; i <= 3; ++i) {
+        float distance = float(center + i) - position;
+        float weight = sinc(distance) * sinc(distance / 3.0);
+        tap[axis] = clamp(center + i, 0, srcSize[axis] - 1);
+        sum += texelFetch(sampler2D(source, pointSampler), tap, 0) * weight;
+        totalWeight += weight;
+    }
+    imageStore(destination, pixel, sum / totalWeight);
+}

@@ -1,0 +1,41 @@
+name: Build on Windows
+description: Installs what the README names and builds with Visual C++
+
+inputs:
+  sdl:
+    description: SDL's version
+    default: 3.4.22
+  ffmpeg:
+    description: The FFmpeg build
+    default: ffmpeg-n8.1-latest-win64-gpl-shared-8.1
+
+runs:
+  using: composite
+  steps:
+    - name: Install what the README names
+      shell: bash
+      env:
+        SDL: ${{ inputs.sdl }}
+        FFMPEG: ${{ inputs.ffmpeg }}
+      run: |
+        choco install vulkan-sdk --yes --no-progress
+        mkdir deps && cd deps
+        curl -fsSLO "https://github.com/libsdl-org/SDL/releases/download/release-$SDL/SDL3-devel-$SDL-VC.zip"
+        curl -fsSLO "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$FFMPEG.zip"
+        for file in *.zip; do 7z x -y "$file" > /dev/null; done
+        echo "VULKAN_SDK=$(cygpath -w /c/VulkanSDK/*)" >> "$GITHUB_ENV"
+        cygpath -w /c/VulkanSDK/*/Bin >> "$GITHUB_PATH"
+        cygpath -w "$PWD/$FFMPEG/bin" >> "$GITHUB_PATH"
+    - name: Build
+      shell: cmd
+      env:
+        CC: cl
+        CXX: cl
+        SDL: ${{ inputs.sdl }}
+        FFMPEG: ${{ inputs.ffmpeg }}
+      run: |
+        set vswhere="%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+        for /f "usebackq delims=" %%i in (`%vswhere% -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+        set dirs=-DSDL3_DIR=%CD%\deps\SDL3-%SDL%\cmake -DFFMPEG_DIR=%CD%\deps\%FFMPEG%
+        cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release %dirs% || exit /b
+        cmake --build build -- -k 0

@@ -1,0 +1,148 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, release/v1]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also build on macOS
+        type: boolean
+        default: false
+      windows:
+        description: Only build on Windows
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+
+jobs:
+  repository:
+    name: Files and commits
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 10
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3-numpy
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=HEAD~1
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null && COMMITS=$BEFORE..HEAD || COMMITS=HEAD   # the first commit
+          python3 scripts/check_repo.py --commits "$COMMITS"
+
+  linux:
+    name: Debian 13, ${{ matrix.cxx }}
+    if: ${{ !inputs.windows }}
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Each runs half of the tests.
+          - {cc: gcc, cxx: g++, tests: "ls tests/test_*.py | grep -v test_live"}
+          - {cc: clang, cxx: clang++, tests: ls tests/test_live.py}
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      CFLAGS: -Werror
+      CXXFLAGS: -Werror
+    steps:
+      - run: |
+          echo 'APT::Get::Assume-Yes "true";' > /etc/apt/apt.conf.d/90yes
+          apt-get update && apt-get install ca-certificates git sudo python3 ${{ matrix.cc }}
+      - uses: actions/checkout@v7
+      - name: Install and build as the README says
+        run: |
+          awk '/^On Debian 13/ {found = 1} found && /^```$/ {exit} code {print} found && /^```sh$/ {code = 1}' README.md > install.sh
+          cat install.sh
+          grep -q scripts/build.py install.sh
+          sh -e install.sh
+          test -x build/framaleon-live
+      - name: Install what the tests need
+        run: apt-get install mesa-vulkan-drivers python3-numpy python3-pil vulkan-validationlayers xauth xvfb
+      - name: Unit tests
+        run: for test in pacing stats device; do build/framaleon-$test-test; done
+      - name: Tests on the software driver
+        run: python3 -m unittest --durations 10 $(${{ matrix.tests }})
+      - name: Vulkan validation
+        if: matrix.cc == 'gcc'
+        run: |
+          mkdir validation
+          FRAMALEON_VK_VALIDATION=$PWD/validation/log python3 -m unittest tests.test_hud tests.test_rife.SynthesisOptionTests
+          ls validation/*.log > /dev/null
+          cat validation/*.log
+          test -z "$(cat validation/*.log)"
+
+  sanitizers:
+    name: Address and undefined behaviour sanitizers
+    if: ${{ !inputs.windows }}
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 30
+    env:
+      CC: clang
+      CXX: clang++
+      CFLAGS: -fsanitize=address,undefined -fno-sanitize-recover=undefined -O1
+      CXXFLAGS: -fsanitize=address,undefined -fno-sanitize-recover=undefined -O1
+      LDFLAGS: -fsanitize=address,undefined
+      # The tests preload a fake capture card, and drivers leak at exit.
+      ASAN_OPTIONS: detect_leaks=0:verify_asan_link_order=0
+      UBSAN_OPTIONS: print_stacktrace=1
+    steps:
+      - run: >
+          apt-get update && apt-get install -y ca-certificates git build-essential clang cmake ninja-build pkg-config
+          glslang-tools libvulkan-dev ffmpeg libsdl3-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
+          libswresample-dev mesa-vulkan-drivers python3 python3-numpy
+      - uses: actions/checkout@v7
+      - run: python3 scripts/build.py --build-type Debug
+      - name: Unit tests
+        run: for test in pacing stats device; do build/framaleon-$test-test; done
+      - name: Capture, new frames, settings
+        run: >
+          python3 -m unittest --durations 5 tests.test_capture tests.test_worker.DetectorKernelTests
+          tests.test_live.DemoScriptTests tests.test_live.SettingsTests
+
+  macos:
+    name: macOS
+    if: github.event_name == 'workflow_dispatch' && inputs.macos
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install cmake ninja pkgconf glslang vulkan-headers vulkan-loader molten-vk sdl3 ffmpeg
+      - run: python3 scripts/build.py --jobs 3
+      - run: for test in pacing stats device; do build/framaleon-$test-test; done
+
+  windows:
+    name: Windows, Visual C++
+    if: github.event_name == 'workflow_dispatch' && inputs.windows
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/build-windows
+      - run: python -m pip install numpy
+      - name: Unit tests
+        shell: bash
+        run: |
+          for test in pacing stats device clock; do build/framaleon-$test-test.exe; done
+          build/framaleon-live.exe --version
+      - name: Capture
+        run: python -m unittest --durations 5 tests.test_capture

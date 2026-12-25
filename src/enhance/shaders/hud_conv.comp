@@ -1,0 +1,106 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One 3x3 convolution with an optional residual and ReLU: out = relu(conv(in) [+ in]).
+// With SPLIT > 1 each workgroup computes a share of the output channels.
+layout(local_size_x = 16, local_size_y = 8) in;
+#include "hud_common.glsl"
+
+layout(constant_id = 0) const int CIN = 24;
+layout(constant_id = 1) const int COUT = 24;
+layout(constant_id = 2) const int STRIDE = 1;
+layout(constant_id = 3) const int DILATION = 1;
+layout(constant_id = 4) const bool RESIDUAL = false;
+layout(constant_id = 5) const bool RELU = true;
+// Input stored as planes of four channels instead of [c][y][x].
+layout(constant_id = 6) const bool PLANES4 = false;
+layout(constant_id = 7) const int SPLIT = 1;   // divides (COUT + 3) / 4
+
+layout(std430, set = 0, binding = 0) readonly buffer Input { float x[]; };
+layout(std430, set = 0, binding = 0) readonly buffer Input4 { vec4 x4[]; };   // the same buffer, for PLANES4
+layout(std430, set = 0, binding = 1) readonly buffer Weights { float w[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Weights4 { vec4 w4[]; };   // the same buffer, packed weights
+layout(std430, set = 0, binding = 2) writeonly buffer Output { float y[]; };
+layout(push_constant) uniform Params { uint inWidth, inHeight, outWidth, outHeight, packed, biases; } p;
+
+const int KERNEL = 3, TAPS = KERNEL * KERNEL, COUT4 = (COUT + 3) / 4, SLICE = COUT4 / SPLIT, CIN4 = (CIN + 3) / 4;
+const int TILE_W = PLANES4 ? 16 * STRIDE + KERNEL - STRIDE : 1, TILE_H = PLANES4 ? 8 * STRIDE + KERNEL - STRIDE : 1;
+shared vec4 weights_[CIN * TAPS * SLICE];
+shared vec4 tile_[TILE_W * TILE_H];   // PLANES4: four input channels of the workgroup's block
+
+void main() {
+    const int first4 = int(gl_WorkGroupID.z) * SLICE;   // this workgroup's first output vec4
+    for (uint i = gl_LocalInvocationIndex; i < uint(CIN * TAPS * SLICE); i += 128u) {
+        const uint o4 = i % uint(SLICE), row = i / uint(SLICE);   // row: input * TAPS + tap
+        weights_[i] = w4[p.packed / 4u + row * uint(COUT4) + uint(first4) + o4];
+    }
+
+    const ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+    const bool inside = o.x < int(p.outWidth) && o.y < int(p.outHeight);
+    const uint inPlane = p.inWidth * p.inHeight, outPlane = p.outWidth * p.outHeight;
+    vec4 acc[SLICE];
+    for (int c = 0; c < SLICE; ++c) {
+        for (int k = 0; k < 4; ++k) {
+            const int co = 4 * (first4 + c) + k;
+            acc[c][k] = co < COUT ? w[p.biases + uint(co)] : 0.0;
+        }
+    }
+    if (!PLANES4) {
+        barrier();   // the weights are in
+        if (!inside) return;
+        for (int ky = 0; ky < KERNEL; ++ky) {
+            const int iy = o.y * STRIDE + (ky - KERNEL / 2) * DILATION;
+            if (iy < 0 || iy >= int(p.inHeight)) continue;
+            for (int kx = 0; kx < KERNEL; ++kx) {
+                const int ix = o.x * STRIDE + (kx - KERNEL / 2) * DILATION;
+                if (ix < 0 || ix >= int(p.inWidth)) continue;
+                const uint pixel = uint(iy) * p.inWidth + uint(ix);
+                const int tap = ky * KERNEL + kx;
+                for (int ci = 0; ci < CIN; ++ci) {
+                    const float v = x[uint(ci) * inPlane + pixel];
+                    const int base = (ci * TAPS + tap) * SLICE;
+                    for (int c = 0; c < SLICE; ++c) acc[c] += weights_[base + c] * v;
+                }
+            }
+        }
+    } else {
+        const ivec2 origin = ivec2(gl_WorkGroupID.xy) * ivec2(16, 8) * STRIDE - KERNEL / 2;
+        const ivec2 l = ivec2(gl_LocalInvocationID.xy) * STRIDE;
+        for (int c4 = 0; c4 < CIN4; ++c4) {
+            barrier();   // the weights are in, or the previous channels are used up
+            for (uint i = gl_LocalInvocationIndex; i < uint(TILE_W * TILE_H); i += 128u) {
+                const ivec2 at = origin + ivec2(int(i) % TILE_W, int(i) / TILE_W);
+                vec4 v = vec4(0.0);   // zero padding
+                if (at.x >= 0 && at.y >= 0 && at.x < int(p.inWidth) && at.y < int(p.inHeight)) {
+                    v = x4[uint(c4) * inPlane + uint(at.y) * p.inWidth + uint(at.x)];
+                }
+                tile_[i] = v;
+            }
+            barrier();
+            if (!inside) continue;
+            for (int ky = 0; ky < KERNEL; ++ky) {
+                for (int kx = 0; kx < KERNEL; ++kx) {
+                    const vec4 v4 = tile_[(l.y + ky) * TILE_W + l.x + kx];
+                    const int tap = ky * KERNEL + kx;
+                    for (int k = 0; k < 4; ++k) {
+                        const int ci = 4 * c4 + k;
+                        if (ci >= CIN) break;
+                        const int base = (ci * TAPS + tap) * SLICE;
+                        for (int c = 0; c < SLICE; ++c) acc[c] += weights_[base + c] * v4[k];
+                    }
+                }
+            }
+        }
+    }
+    if (!inside) return;
+    const uint at = uint(o.y) * p.outWidth + uint(o.x);
+    for (int c = 0; c < SLICE; ++c) {
+        for (int k = 0; k < 4; ++k) {
+            const int co = 4 * (first4 + c) + k;
+            if (co >= COUT) break;
+            float v = acc[c][k];
+            if (RESIDUAL) v += x[uint(co) * inPlane + at];
+            y[uint(co) * outPlane + at] = RELU ? max(v, 0.0) : v;
+        }
+    }
+}

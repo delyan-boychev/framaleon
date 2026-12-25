@@ -1,0 +1,27 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// NV12 (limited-range BT.709) to RGBA8. One invocation per 2x2 block, so the shared chroma is read once.
+// Approach informed by VeyAmux's YUV shader (https://github.com/8BiTw0LF/VeyAmux, commit 5294e54c); no code copied.
+layout(local_size_x = 16, local_size_y = 8) in;
+#include "bt709.glsl"
+
+layout(set = 0, binding = 0) uniform texture2D lumaPlane;     // R8, width x height
+layout(set = 0, binding = 1) uniform texture2D chromaPlane;   // R8G8 (Cb, Cr), width / 2 x height / 2
+layout(set = 0, binding = 16) writeonly uniform image2D frame;
+layout(push_constant) uniform Size { uint width, height; };
+
+void main() {
+    const ivec2 block = ivec2(gl_GlobalInvocationID.xy), corner = 2 * block, size = ivec2(width, height);
+    if (corner.x >= size.x || corner.y >= size.y) return;
+    const vec2 chroma = chromaFromCode(texelFetch(chromaPlane, block, 0).rg);
+    for (int dy = 0; dy < 2; ++dy) {
+        for (int dx = 0; dx < 2; ++dx) {
+            const ivec2 p = corner + ivec2(dx, dy);
+            if (p.x >= size.x || p.y >= size.y) continue;
+            const vec3 rgb = rgbFromYCbCr(lumaFromCode(texelFetch(lumaPlane, p, 0).r), chroma);
+            imageStore(frame, p, vec4(clamp(rgb, 0.0, 1.0), 1.0));
+        }
+    }
+}

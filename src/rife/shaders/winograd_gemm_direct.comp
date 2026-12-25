@@ -1,0 +1,51 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// winograd_gemm.comp without shared memory: every invocation reads the buffers itself. The same maths in the same
+// order, so the same bits. Faster on GPUs with good caches and slow shared memory.
+layout(local_size_x = 32, local_size_x_id = 3) in;
+layout(constant_id = 0) const uint GROUPS = 16;      // channels / 4 (inputs == outputs)
+layout(constant_id = 1) const uint TILE_LANES = 8;   // divides THREADS
+layout(constant_id = 2) const uint PER_THREAD = 4;   // tiles per invocation
+layout(constant_id = 3) const uint THREADS = 32;
+#include "common.glsl"
+#include "winograd_storage.glsl"
+
+layout(std430, set = 0, binding = 0) readonly buffer Transformed { STORED transformed[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Weights { STORED weights[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Products { STORED products[]; };
+layout(push_constant) uniform Params { uint tiles, weightBase; } p;
+
+const uint TILES = TILE_LANES * PER_THREAD, OUTPUTS = 4u * (THREADS / TILE_LANES), CHANNELS = 4u * GROUPS;
+
+void main() {
+    const uint t = gl_LocalInvocationIndex, position = gl_WorkGroupID.z;
+    const uint firstTile = gl_WorkGroupID.x * TILES + t % TILE_LANES;
+    const uint group = gl_WorkGroupID.y * (OUTPUTS / 4u) + t / TILE_LANES;
+
+    float sum[PER_THREAD][4];
+    [[unroll]] for (uint j = 0u; j < PER_THREAD; ++j)
+        [[unroll]] for (uint o = 0u; o < 4u; ++o) sum[j][o] = 0.0;
+
+    [[loop]] for (uint c = 0u; c < GROUPS; ++c) {
+        vec4 w[4];
+        [[unroll]] for (uint o = 0u; o < 4u; ++o) {
+            w[o] = fromStored(weights[p.weightBase + (position * GROUPS + c) * CHANNELS + 4u * group + o]);
+        }
+        [[unroll]] for (uint j = 0u; j < PER_THREAD; ++j) {
+            const uint tile = min(firstTile + TILE_LANES * j, p.tiles - 1u);
+            const vec4 x = fromStored(transformed[(position * GROUPS + c) * p.tiles + tile]);
+            [[unroll]] for (uint o = 0u; o < 4u; ++o) {
+                sum[j][o] = fma(x.w, w[o].w, fma(x.z, w[o].z, fma(x.y, w[o].y, fma(x.x, w[o].x, sum[j][o]))));
+            }
+        }
+    }
+
+    [[unroll]] for (uint j = 0u; j < PER_THREAD; ++j) {
+        const uint tile = firstTile + TILE_LANES * j;
+        if (tile < p.tiles) {
+            products[(position * GROUPS + group) * p.tiles + tile] =
+                toStored(vec4(sum[j][0], sum[j][1], sum[j][2], sum[j][3]));
+        }
+    }
+}

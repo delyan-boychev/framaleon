@@ -1,0 +1,104 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// A block's output layer: 4x4 stride-2 deconvolution and 2x pixel shuffle, only the 5 used channels.
+// An invocation owns one output parity (rx, ry), one sub-pixel and a column of 8 input cells; a workgroup covers 8x8.
+// Weights: [input / 4][ky 4][kx 4][sub-pixel 4][channel 5], then the 20 biases.
+// Output: two vec4 per pixel, the flow and the mask.
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint INPUTS4 = 1;
+// Add to the running flow and mask here instead of in accumulate.comp (the last block).
+layout(constant_id = 1) const bool ACCUMULATE = false;
+#include "common.glsl"
+
+layout(std430, set = 0, binding = 0) readonly buffer Input { uvec2 source[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Weights { vec4 weights[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Output { vec4 shuffled[]; };
+layout(std430, set = 0, binding = 2) buffer Flow { vec4 flow[]; };
+layout(std430, set = 0, binding = 3) buffer Mask { float mask[]; };
+layout(push_constant) uniform Params { uint inWidth, inHeight, weightBase, biasBase; } p;
+
+const uint THREADS = 128u, CELLS = 8u, WINDOW_W = CELLS + 2u, WINDOW = WINDOW_W * WINDOW_W;
+const uint WEIGHT_COUNT = 16u * 4u * 5u, WEIGHT_BASE = WINDOW;
+const uint WINDOW_LOADS = (WINDOW + THREADS - 1u) / THREADS, WEIGHT_LOADS = (WEIGHT_COUNT + THREADS - 1u) / THREADS;
+shared vec4 shared_[WINDOW + WEIGHT_COUNT];
+
+// Kernel index and input offset of tap n (0 or 1) for parity r.
+uint kernelIndex(uint r, uint n) { return n == 0u ? 1u + r : 3u - 3u * r; }
+int cellOffset(uint r, uint n) { return n == 0u ? 0 : 2 * int(r) - 1; }
+
+void load(uint g, ivec2 origin, uint plane, out uvec2 texels[WINDOW_LOADS], out vec4 weight[WEIGHT_LOADS]) {
+    const uint t = gl_LocalInvocationIndex;
+    [[unroll]] for (uint n = 0u; n < WINDOW_LOADS; ++n) {
+        const uint i = t + n * THREADS;
+        const ivec2 q = origin + ivec2(i % WINDOW_W, i / WINDOW_W);
+        const bool inside = i < WINDOW && q.x >= 0 && q.y >= 0 && q.x < int(p.inWidth) && q.y < int(p.inHeight);
+        texels[n] = inside ? source[g * plane + uint(q.y) * p.inWidth + uint(q.x)] : uvec2(0u);
+    }
+    [[unroll]] for (uint n = 0u; n < WEIGHT_LOADS; ++n) {
+        weight[n] = weights[p.weightBase + g * WEIGHT_COUNT + min(t + n * THREADS, WEIGHT_COUNT - 1u)];
+    }
+}
+
+void main() {
+    const uint t = gl_LocalInvocationIndex;
+    const uvec2 firstCell = gl_WorkGroupID.xy * CELLS;
+    const ivec2 origin = ivec2(firstCell) - 1;
+    const uint column = t & 7u, s = (t >> 3u) & 3u, rx = (t >> 5u) & 1u, ry = t >> 6u;
+    const uint plane = p.inWidth * p.inHeight;
+
+    float sum[8][5];
+    [[unroll]] for (uint k = 0u; k < 8u; ++k)
+        [[unroll]] for (uint c = 0u; c < 5u; ++c) sum[k][c] = 0.0;
+
+    // Load the next group before computing this one, so the latency overlaps.
+    uvec2 texels[WINDOW_LOADS];
+    vec4 weight[WEIGHT_LOADS];
+    load(0u, origin, plane, texels, weight);
+    for (uint g = 0u; g < INPUTS4; ++g) {
+        barrier();   // the previous group's products are done with shared memory
+        [[unroll]] for (uint n = 0u; n < WINDOW_LOADS; ++n) {
+            if (t + n * THREADS < WINDOW) shared_[t + n * THREADS] = unpackTexel(texels[n]);
+        }
+        [[unroll]] for (uint n = 0u; n < WEIGHT_LOADS; ++n) {
+            if (t + n * THREADS < WEIGHT_COUNT) shared_[WEIGHT_BASE + t + n * THREADS] = weight[n];
+        }
+        barrier();
+        if (g + 1u < INPUTS4) load(g + 1u, origin, plane, texels, weight);
+        [[unroll]] for (uint ny = 0u; ny < 2u; ++ny) {
+            [[unroll]] for (uint nx = 0u; nx < 2u; ++nx) {
+                const uint tap = kernelIndex(ry, ny) * 4u + kernelIndex(rx, nx);
+                vec4 w[5];
+                [[unroll]] for (uint c = 0u; c < 5u; ++c) w[c] = shared_[WEIGHT_BASE + (tap * 4u + s) * 5u + c];
+                const int x = int(column) + 1 + cellOffset(rx, nx);
+                [[unroll]] for (uint k = 0u; k < 8u; ++k) {
+                    const vec4 v = shared_[(int(k) + 1 + cellOffset(ry, ny)) * int(WINDOW_W) + x];
+                    [[unroll]] for (uint c = 0u; c < 5u; ++c) {
+                        sum[k][c] = fma(v.w, w[c].w, fma(v.z, w[c].z, fma(v.y, w[c].y, fma(v.x, w[c].x, sum[k][c]))));
+                    }
+                }
+            }
+        }
+    }
+
+    float bias[5];
+    [[unroll]] for (uint c = 0u; c < 5u; ++c) bias[c] = weights[p.biasBase + c][s];
+    const uint width = 4u * p.inWidth;
+    const uint cellX = firstCell.x + column;
+    if (cellX >= p.inWidth) return;
+    [[unroll]] for (uint k = 0u; k < 8u; ++k) {
+        const uint cellY = firstCell.y + k;
+        if (cellY >= p.inHeight) break;
+        // Sub-pixel s = 2 i + j goes to (2 x + j, 2 y + i).
+        const uint pixel = (2u * (2u * cellY + ry) + (s >> 1u)) * width + 2u * (2u * cellX + rx) + (s & 1u);
+        const vec4 f = vec4(sum[k][0] + bias[0], sum[k][1] + bias[1], sum[k][2] + bias[2], sum[k][3] + bias[3]);
+        const float m = sum[k][4] + bias[4];
+        if (ACCUMULATE) {
+            flow[pixel] += (vec4(0.0) + 1.0 * f) * 1.0;
+            mask[pixel] += 0.0 + 1.0 * m;
+        } else {
+            shuffled[2u * pixel] = f;
+            shuffled[2u * pixel + 1u] = vec4(m, 0.0, 0.0, 0.0);
+        }
+    }
+}

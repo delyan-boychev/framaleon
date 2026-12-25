@@ -1,0 +1,60 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Area downscale of an RGBA8 frame to the flow size, stored as FP16 RGB. The source region goes through shared memory:
+// TILE = 64 / MAX_SCALE keeps it at most 66x66. The last row and column are repeated into the network's padding.
+layout(local_size_x = 16, local_size_y = 16) in;
+#include "common.glsl"
+
+layout(set = 0, binding = 5) uniform sampler2D frame;
+layout(std430, set = 0, binding = 4) writeonly buffer Output { uvec2 small[]; };
+// active: the flow size. net: the flow size with padding.
+layout(push_constant) uniform Params { uint frameWidth, frameHeight, netWidth, netHeight, activeWidth, activeHeight; } p;
+
+// Outputs per workgroup and axis, and the largest supported frame-to-flow ratio.
+layout(constant_id = 0) const uint TILE = 16u;
+layout(constant_id = 1) const uint MAX_SCALE = 4u;
+const uint REGION = TILE * MAX_SCALE + 2u;
+shared uint region[REGION * REGION];
+
+// Overlap of source pixel j with [low, high).
+float overlap(float low, float high, int j) { return max(0.0, min(high, float(j + 1)) - max(low, float(j))); }
+
+void main() {
+    const vec2 scale = vec2(p.frameWidth, p.frameHeight) / vec2(p.activeWidth, p.activeHeight);
+    const ivec2 first = ivec2(floor(vec2(gl_WorkGroupID.xy * TILE) * scale));
+    const ivec2 limit = ivec2(p.frameWidth, p.frameHeight) - 1;
+    for (uint i = gl_LocalInvocationIndex; i < REGION * REGION; i += 256u) {
+        const ivec2 q = min(first + ivec2(i % REGION, i / REGION), limit);
+        region[i] = packUnorm4x8(texelFetch(frame, q, 0));
+    }
+    barrier();
+
+    const uvec2 d = gl_WorkGroupID.xy * TILE + gl_LocalInvocationID.xy;
+    if (gl_LocalInvocationID.x >= TILE || gl_LocalInvocationID.y >= TILE || d.x >= p.activeWidth ||
+        d.y >= p.activeHeight) {
+        return;
+    }
+    const vec2 low = vec2(d) * scale, high = low + scale;
+    vec3 sum = vec3(0.0);
+    float total = 0.0;
+    for (int y = int(floor(low.y)); y < int(ceil(high.y)); ++y) {
+        const float wy = overlap(low.y, high.y, y);
+        for (int x = int(floor(low.x)); x < int(ceil(high.x)); ++x) {
+            const float w = wy * overlap(low.x, high.x, x);
+            const ivec2 r = ivec2(x, y) - first;
+            sum += w * unpackUnorm4x8(region[r.y * REGION + r.x]).rgb;
+            total += w;
+        }
+    }
+    const uvec2 value = packTexel(vec4(sum / total, 0.0));
+    small[d.y * p.netWidth + d.x] = value;
+    // Repeat the last column, row and corner into the padding.
+    const bool right = d.x + 1u == p.activeWidth && p.activeWidth < p.netWidth;
+    const bool bottom = d.y + 1u == p.activeHeight && p.activeHeight < p.netHeight;
+    if (right || bottom) {
+        const uint x1 = right ? p.netWidth : d.x + 1u, y1 = bottom ? p.netHeight : d.y + 1u;
+        for (uint y = d.y; y < y1; ++y) {
+            for (uint x = d.x; x < x1; ++x) small[y * p.netWidth + x] = value;
+        }
+    }
+}

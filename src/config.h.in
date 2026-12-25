@@ -1,0 +1,6 @@
+#pragma once
+// The version, and where the shaders and models were at build time (resources.h finds them).
+#define FRAMALEON_VERSION "@FRAMALEON_VERSION@"
+#define FRAMALEON_SHADERS R"rf(@CMAKE_CURRENT_BINARY_DIR@/shaders)rf"
+#define FRAMALEON_RIFE_MODEL R"rf(@CMAKE_CURRENT_SOURCE_DIR@/models/rife-v4.6-16k)rf"
+#define FRAMALEON_HUD_MODEL R"rf(@CMAKE_CURRENT_SOURCE_DIR@/models/hudmask-d1.flhm)rf"

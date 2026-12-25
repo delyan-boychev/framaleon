@@ -1,0 +1,50 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// NVIDIA Image Scaling in one pass, filtering in linear light: sRGB view in, sRGB-encoded out.
+// Approach informed by VeyAmux's NIS pass (https://github.com/8BiTw0LF/VeyAmux, commit 5294e54c); no code copied.
+#define NIS_GLSL 1
+#define NIS_SCALER 1
+#define NIS_HDR_MODE 1
+#define NIS_BLOCK_WIDTH 32
+#define NIS_BLOCK_HEIGHT 24
+#define NIS_THREAD_GROUP_SIZE 256
+#define NIS_CLAMP_OUTPUT 1
+layout(local_size_x = NIS_THREAD_GROUP_SIZE) in;
+
+// Same members as NISConfig (NIS_Config.h), up to reserved1.
+layout(push_constant) uniform NisConfig {
+    float kDetectRatio, kDetectThres, kMinContrastRatio, kRatioNorm;
+    float kContrastBoost, kEps, kSharpStartY, kSharpScaleY;
+    float kSharpStrengthMin, kSharpStrengthScale, kSharpLimitMin, kSharpLimitScale;
+    float kScaleX, kScaleY, kDstNormX, kDstNormY;
+    float kSrcNormX, kSrcNormY;
+    uint kInputViewportOriginX, kInputViewportOriginY, kInputViewportWidth, kInputViewportHeight;
+    uint kOutputViewportOriginX, kOutputViewportOriginY, kOutputViewportWidth, kOutputViewportHeight;
+    float reserved0, reserved1;
+};
+layout(set = 0, binding = 49) uniform sampler samplerLinearClamp;
+layout(set = 0, binding = 0) uniform texture2D in_texture;   // the input frame's sRGB view: reads are linear light
+layout(set = 0, binding = 1) uniform texture2D coef_scaler;
+layout(set = 0, binding = 2) uniform texture2D coef_usm;
+layout(set = 0, binding = 16) writeonly uniform image2D outputFrame;   // RGBA8, sRGB-coded
+
+// Linear light to sRGB code values (IEC 61966-2-1).
+vec3 srgbEncode(vec3 linear) {
+    const vec3 curve = 1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055;
+    return mix(curve, 12.92 * linear, lessThanEqual(linear, vec3(0.0031308)));
+}
+
+void storeEncoded(ivec2 p, vec4 value) {
+    if (p.x >= int(kOutputViewportOriginX + kOutputViewportWidth) ||
+        p.y >= int(kOutputViewportOriginY + kOutputViewportHeight)) {
+        return;
+    }
+    imageStore(outputFrame, p, vec4(srgbEncode(max(value.rgb, 0.0)), value.a));
+}
+
+// NIS stores its output with imageStore; encode it on the way.
+#define imageStore(image, position, value) storeEncoded(position, value)
+#include "NIS_Scaler.h"
+
+void main() { NVScaler(gl_WorkGroupID.xy, gl_LocalInvocationID.x); }

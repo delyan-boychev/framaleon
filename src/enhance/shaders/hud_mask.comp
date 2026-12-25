@@ -1,0 +1,90 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The mask at twice the internal size, from the affine model and the guard (hud_keep.comp). EXCLUDE also writes the
+// overlay for RIFE's synthesis. The warp disagreement is the most expensive guide, so it is skipped where even its
+// largest value would leave the weight below the floor.
+layout(local_size_x = 16, local_size_y = 16) in;
+#include "hud_common.glsl"
+#include "hud_track.glsl"
+#include "hud_warp.glsl"
+layout(constant_id = 0) const bool EXCLUDE = true;
+
+layout(std430, set = 0, binding = 0) readonly buffer Flow { vec4 flow[]; };   // [netHeight][netWidth]
+layout(set = 0, binding = 5) uniform sampler2D old;
+layout(set = 0, binding = 6) uniform sampler2D newest;
+layout(set = 0, binding = 7) uniform sampler2D previous;         // the previous pair's weight
+layout(set = 0, binding = 8) uniform sampler2D keep;             // at the internal size
+layout(set = 0, binding = 9) uniform sampler2D coefficientsA;    // still edge, still, change, previous
+layout(set = 0, binding = 10) uniform sampler2D coefficientsB;   // disagreement, 0, the bias
+layout(set = 0, binding = 12, r16f) uniform writeonly image2D weight;
+layout(set = 0, binding = 13, r8) uniform writeonly image2D excluded;
+layout(set = 0, binding = 14, rg16f) uniform image2D state;
+layout(push_constant) uniform Params {
+    uint width, height, netWidth, netHeight, coarseWidth, coarseHeight;
+    float strict;  // subtracted from the logit; negative holds more
+    float lowest;
+} p;
+
+// Coarse cells that a workgroup's bilinear samples touch.
+const int kCells = 5;
+shared vec4 coarseA_[kCells * kCells], coarseB_[kCells * kCells];
+void main() {
+    const ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 last = ivec2(p.width, p.height) - 1, corner = ivec2(gl_WorkGroupID.xy) * kTile, origin = corner - kMargin;
+    for (int i = int(gl_LocalInvocationIndex); i < kSide * kSide; i += 256) {
+        const ivec2 t = ivec2(i % kSide, i / kSide), at = clamp(origin + t, ivec2(0), last);
+        storeTrackTexel(t, texelFetch(newest, at, 0).rgb, texelFetch(old, at, 0).rgb);
+    }
+    const vec2 coarseScale = vec2(p.coarseWidth, p.coarseHeight) / vec2(p.width, p.height);
+    ivec2 firstCell;
+    float unused;
+    linearTap(uint(corner.x), coarseScale.x, p.coarseWidth, firstCell.x, unused);
+    linearTap(uint(corner.y), coarseScale.y, p.coarseHeight, firstCell.y, unused);
+    if (gl_LocalInvocationIndex < uint(kCells * kCells)) {
+        const int i = int(gl_LocalInvocationIndex);
+        const ivec2 at = min(firstCell + ivec2(i % kCells, i / kCells), ivec2(p.coarseWidth, p.coarseHeight) - 1);
+        coarseA_[i] = texelFetch(coefficientsA, at, 0);
+        coarseB_[i] = texelFetch(coefficientsB, at, 0);
+    }
+    barrier();
+    if (q.x > last.x || q.y > last.y) return;
+
+    const ivec2 t = q - origin;
+    const vec2 s = roundHalf(advanceState(changeAndContrast(t), imageLoad(state, q).xy));
+    imageStore(state, q, vec4(s, 0.0, 0.0));
+    const float still = smoothstep(0.80, 0.95, s.x), change = maxOf(abs(change_[t.y][t.x]));
+    const vec4 guides = vec4(still * smoothstep(0.04, 0.10, s.y), still, change, texelFetch(previous, q, 0).r);
+
+    ivec2 cell;
+    vec2 w;
+    linearTap(uint(q.x), coarseScale.x, p.coarseWidth, cell.x, w.x);
+    linearTap(uint(q.y), coarseScale.y, p.coarseHeight, cell.y, w.y);
+    cell -= firstCell;
+    const int i00 = cell.y * kCells + cell.x;
+    const vec4 a = mix(mix(coarseA_[i00], coarseA_[i00 + 1], w.x),
+                       mix(coarseA_[i00 + kCells], coarseA_[i00 + kCells + 1], w.x), w.y);
+    const vec4 b = mix(mix(coarseB_[i00], coarseB_[i00 + 1], w.x),
+                       mix(coarseB_[i00 + kCells], coarseB_[i00 + kCells + 1], w.x), w.y);
+    float logit_ = dot(a, guides) + b.z - p.strict, result = 0.0;
+    const float lowestLogit = log(p.lowest / (1.0 - p.lowest)) - 1e-3, favour = max(b.x, 0.0);
+    const vec2 size = vec2(p.width, p.height), netSize = vec2(p.netWidth, p.netHeight);
+    const float kept = textureLod(keep, (vec2(q) + 0.5) / size, 0.0).r;
+    if (kept > 0.0 && logit_ + favour >= lowestLogit) {
+        const Taps taps = bilinear(uvec2(q), uvec2(p.width, p.height), uvec2(p.netWidth, p.netHeight));
+        vec4 f = vec4(0.0);
+        for (int k = 0; k < 4; ++k) f += taps.weight[k] * flow[uint(taps.at[k].y) * p.netWidth + uint(taps.at[k].x)];
+        f *= vec4(size / netSize, size / netSize);
+        vec3 low0, high0, low1, high1;
+        warpRange(old, vec2(q) + f.xy, size, low0, high0);
+        warpRange(newest, vec2(q) + f.zw, size, low1, high1);
+        if (logit_ + favour * max(maxOf(high0 - low1), maxOf(high1 - low0)) >= lowestLogit) {
+            const vec3 apart = warpKeys5(old, vec2(q) + f.xy, size, low0, high0) -
+                               warpKeys5(newest, vec2(q) + f.zw, size, low1, high1);
+            const float raw = sigmoid(logit_ + b.x * maxOf(abs(apart)));
+            if (raw >= p.lowest) result = roundHalf(raw * kept);
+        }
+    }
+    imageStore(weight, q, vec4(result));
+    if (EXCLUDE) imageStore(excluded, q, vec4(ramp(result, 0.05, 0.25) * (1.0 - ramp(change * 255.0, 2.0, 6.0))));
+}

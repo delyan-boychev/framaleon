@@ -1,0 +1,48 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+// Winograd step 1 of 3: V = B^T d B for each 6x6 input patch d, columns first and then rows.
+// V is FP16 in the fine blocks only (rife::Model::storesHalf): in the coarse ones that costs up to 0.7 px of flow error.
+layout(local_size_x = 96, local_size_x_id = 0) in;   // 6 x TILES
+layout(constant_id = 1) const uint TILES = 16;
+#include "common.glsl"
+#include "winograd_storage.glsl"
+#include "winograd.glsl"
+
+layout(std430, set = 0, binding = 0) readonly buffer Input { uvec2 source[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Transformed { STORED transformed[]; };
+layout(push_constant) uniform Params { uint width, height, tilesX, tilesY, groups; } p;
+
+shared vec4 rows_[36u * TILES];   // r[i][x] at (i * 6 + x) * TILES + slot
+
+void main() {
+    const uint tiles = p.tilesX * p.tilesY, t = gl_LocalInvocationIndex;
+    const uint slot = t % TILES, lane = t / TILES, tile = gl_WorkGroupID.x * TILES + slot;
+    const uint group = gl_WorkGroupID.y;
+    if (tile < tiles) {
+        const ivec2 origin = 4 * ivec2(tile % p.tilesX, tile / p.tilesX) - 1;
+        const uint plane = p.width * p.height;
+        const int column = origin.x + int(lane);
+        vec4 d[6];
+        [[unroll]] for (uint a = 0u; a < 6u; ++a) {
+            const int y = origin.y + int(a);
+            const bool inside = y >= 0 && column >= 0 && y < int(p.height) && column < int(p.width);
+            d[a] = inside ? unpackTexel(source[group * plane + uint(y) * p.width + uint(column)]) : vec4(0.0);
+        }
+        [[unroll]] for (uint i = 0u; i < 6u; ++i) {
+            vec4 r = vec4(0.0);
+            [[unroll]] for (uint a = 0u; a < 6u; ++a) r += BT[i][a] * d[a];
+            rows_[(i * 6u + lane) * TILES + slot] = r;
+        }
+    }
+    barrier();
+    if (tile < tiles) {
+        vec4 r[6];
+        [[unroll]] for (uint x = 0u; x < 6u; ++x) r[x] = rows_[(lane * 6u + x) * TILES + slot];
+        [[unroll]] for (uint j = 0u; j < 6u; ++j) {
+            vec4 v = vec4(0.0);
+            [[unroll]] for (uint x = 0u; x < 6u; ++x) v += BT[j][x] * r[x];
+            transformed[((lane * 6u + j) * p.groups + group) * tiles + tile] = toStored(v);
+        }
+    }
+}

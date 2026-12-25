@@ -1,0 +1,45 @@
+{
+  "_comment": "Errors of the fixture against ncnn per device and RIFE precision, recorded 2026-12-24. GoldenTests fails when one grows by more than 5 %. The hashes only count for the same driver version.",
+  "NVIDIA GeForce GTX 1050 Ti": {
+    "driver": "NVIDIA 580.196.11",
+    "32": {
+      "flow_mean": 0.00322761,
+      "flow_max": 0.277742,
+      "mask_mean": 0.00119964,
+      "mask_max": 0.0656216,
+      "flow_sha256": "fe4e8943abd7b2e50dfc96ff1e9fd991db98e6992664a27702b5304c812d3bce",
+      "rgba_sha256": "4f48427f3b70e07a279ca4f041ceb0a422b92a20854daf9cf952cb7aab46a9f7",
+      "rgba_bilinear_sha256": "80c42ce66533700c06cb0671e4e194d114934fded2561f9e7408913dd62bb4ad"
+    },
+    "16": {
+      "flow_mean": 0.00434638,
+      "flow_max": 0.440977,
+      "mask_mean": 0.00153529,
+      "mask_max": 0.0659761,
+      "flow_sha256": "0b38c5c46860cc8860ff492f1bb7e51a0f50467fb0a967007fddad2280a63dbd",
+      "rgba_sha256": "fda5a147d617ddf99123ad40446646d92c59ae406e44b2554a9aac3a10c5ea1f",
+      "rgba_bilinear_sha256": "b301740e588a15d7af928148c2b7ab1694ab7e2eb83198b47e78d0016d14e9c8"
+    }
+  },
+  "llvmpipe": {
+    "driver": "Mesa 25.0.7 llvmpipe (LLVM 19.1.7, 256 bits)",
+    "32": {
+      "flow_mean": 0.00348611,
+      "flow_max": 0.205484,
+      "mask_mean": 0.0012066,
+      "mask_max": 0.0456594,
+      "flow_sha256": "181cae9d11fca7268d7a3734c7f3c77422b7ecfa8b875cc1a5720328412e360a",
+      "rgba_sha256": "fc6fb74a91a8e53210cfedc65ac9f794248c80980d91893a65422d24b685a460",
+      "rgba_bilinear_sha256": "f2b24bd25d4e60d45e630291ddcd3c261d8efae9e5542fbb165d67f741b38b3e"
+    },
+    "16": {
+      "flow_mean": 0.00442915,
+      "flow_max": 0.35114,
+      "mask_mean": 0.00155937,
+      "mask_max": 0.0790298,
+      "flow_sha256": "9a3b8a1b1a01a8d51385d75a847f9c465351e51eec68457d66093bec729b1b10",
+      "rgba_sha256": "7b53985d1c9a9e7742bfaee5b8f28836a23c13b3e0f73dedf358b60595996f7d",
+      "rgba_bilinear_sha256": "833c422106c6092ac894cf405c04f757b96cc4208dd3d939403fd70240ba8ab6"
+    }
+  }
+}

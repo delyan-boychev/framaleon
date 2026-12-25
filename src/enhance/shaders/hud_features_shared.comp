@@ -1,0 +1,6 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// hud_features.glsl, pooled through shared memory for GPUs without suitable subgroups.
+#define SHARED 1
+#include "hud_features.glsl"

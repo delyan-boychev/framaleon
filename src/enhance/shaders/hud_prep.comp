@@ -1,0 +1,51 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Area downscale of a real frame to the internal size, stored as 16-bit floats.
+layout(local_size_x = 16, local_size_y = 16) in;
+#include "hud_common.glsl"
+
+layout(set = 0, binding = 5) uniform sampler2D frame;
+layout(set = 0, binding = 12, rgba16f) uniform writeonly image2D small;
+layout(push_constant) uniform Params { uint width, height, smallWidth, smallHeight; } p;
+
+// The source pixels of output index d along one axis (at most 5, at 4K).
+void span(uint d, float scale, uint size, out int first, out int count) {
+    const float low = float(d) * scale, high = low + scale;
+    first = int(floor(low));
+    count = min(int(ceil(high)), int(size)) - first;
+}
+
+float coverage(int j, float low, float scale) { return max(min(low + scale, float(j + 1)) - max(low, float(j)), 0.0); }
+
+void main() {
+    const uvec2 d = gl_GlobalInvocationID.xy;
+    if (d.x >= p.smallWidth || d.y >= p.smallHeight) return;
+    if (p.width == 2u * p.smallWidth && p.height == 2u * p.smallHeight) {  // 1080p: a plain 2x2 average
+        const ivec2 q = ivec2(2u * d);
+        const vec3 sum = (texelFetch(frame, q, 0).rgb + texelFetch(frame, q + ivec2(1, 0), 0).rgb) +
+                         (texelFetch(frame, q + ivec2(0, 1), 0).rgb + texelFetch(frame, q + ivec2(1, 1), 0).rgb);
+        imageStore(small, ivec2(d), roundHalf(vec4(sum / 4.0, 1.0)));
+        return;
+    }
+    const vec2 scale = vec2(p.width, p.height) / vec2(p.smallWidth, p.smallHeight);
+    int x0, nx, y0, ny;
+    span(d.x, scale.x, p.width, x0, nx);
+    span(d.y, scale.y, p.height, y0, ny);
+    const vec2 low = vec2(d) * scale;
+    vec3 sum = vec3(0.0);
+    float total = 0.0;
+    for (int j = 0; j < ny; ++j) {
+        const float wy = coverage(y0 + j, low.y, scale.y);
+        vec3 row = vec3(0.0);
+        float rowWeight = 0.0;
+        for (int i = 0; i < nx; ++i) {
+            const float wx = coverage(x0 + i, low.x, scale.x);
+            row += wx * texelFetch(frame, ivec2(x0 + i, y0 + j), 0).rgb;
+            rowWeight += wx;
+        }
+        sum += wy * row;
+        total += wy * rowWeight;
+    }
+    imageStore(small, ivec2(d), roundHalf(vec4(sum / total, 1.0)));
+}
