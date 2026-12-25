@@ -200,7 +200,6 @@ private:
     bool settingsOpen_ = false, confirmQuit_ = false, quitNeedsConfirm_ = false;
     std::string quitReason_ = "Quitting stops the capture and any recording or stream.";
     double lastMouse_ = -1e9;
-    bool cursorHidden_ = false;
     LiveSettings defaults_;
     GpuMenu gpus_;
     bool nativeHalf_ = false;   // what RIFE precision Auto means on this card

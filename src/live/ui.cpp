@@ -1010,17 +1010,9 @@ UiActions Ui::draw(const VkContext& context, const Presenter& presenter, Engine*
     const bool active =
         now - lastMouse_ < config_.autoHideSec || panel || ImGui::IsAnyItemActive() || test_.controls;
     const bool cursor = now - lastMouse_ < std::min(2.0f, config_.autoHideSec) || panel;
-    if (test_.demo) {
-        // In demo recordings ImGui draws the cursor.
-        ImGui::GetIO().MouseDrawCursor = cursor;
-        if (window_ && !cursorHidden_) cursorHidden_ = SDL_HideCursor();
-    } else if (window_ && cursor == cursorHidden_) {
-        if (!(cursor ? SDL_ShowCursor() : SDL_HideCursor())) {
-            std::fprintf(stderr, "Framaleon live: %s the cursor: %s\n", cursor ? "cannot show" : "cannot hide",
-                         SDL_GetError());
-        }
-        cursorHidden_ = !cursor;
-    }
+    // Through ImGui: its SDL backend shows the cursor again in every frame.
+    if (!cursor) ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+    if (test_.demo) ImGui::GetIO().MouseDrawCursor = cursor;   // ImGui draws it in demo recordings
     shadow_ = config_.opacity < 0.45f;
 
     const int level = config_.level;
