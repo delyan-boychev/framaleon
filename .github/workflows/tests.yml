@@ -121,7 +121,8 @@ jobs:
 
   macos:
     name: macOS
-    if: github.event_name == 'workflow_dispatch' && inputs.macos
+    # GitHub's Macs and Windows machines are free for public repositories.
+    if: ${{ inputs.macos || (!github.event.repository.private && !inputs.windows) }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -132,7 +133,7 @@ jobs:
 
   windows:
     name: Windows, Visual C++
-    if: github.event_name == 'workflow_dispatch' && inputs.windows
+    if: ${{ inputs.windows || !github.event.repository.private }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
