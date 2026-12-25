@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Framaleon VERSION 1.0.0 LANGUAGES C CXX)
+project(Framaleon VERSION 1.0.1 LANGUAGES C CXX)
 set(FRAMALEON_VERSION "${PROJECT_VERSION}")   # with "-dev" between releases
 
 find_package(Vulkan REQUIRED)

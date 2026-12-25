@@ -3,6 +3,10 @@
 The versions follow [Semantic Versioning](https://semver.org): the first number changes when settings or command-line
 options stop working as before, the second for new features, the third for fixes.
 
+## 1.0.1 (2026-12-25)
+
+- The mouse pointer hides again while you play. In 1.0.0 it stayed on the picture.
+
 ## 1.0.0 (2026-12-25)
 
 The first public release.
