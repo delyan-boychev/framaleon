@@ -336,7 +336,7 @@ class PresenterTests(unittest.TestCase):
 
 LAYOUT_SIZES = ("640x360", "720x1280", "1280x720", "1920x1080", "2560x1440", "3440x1440", "3840x2160")
 LAYOUT_SCALES = "1.0,1.5,2.0,3.0,0"   # 0: auto
-LAYOUT_STATES = 17   # LayoutCheck in src/live/live_app.cpp
+LAYOUT_STATES = 23   # LayoutCheck in src/live/live_app.cpp
 
 
 @unittest.skipUnless(LIVE.is_file() and LAVAPIPE.is_file(), "needs framaleon-live and lavapipe")
@@ -353,7 +353,8 @@ class LayoutTests(unittest.TestCase):
                     [str(LIVE), "--config", "none", "--input", str(clip), "--process-size", "320x180",
                      "--method", "repeat", "--loop", "--render-size", size, "--layout-check", temp,
                      "--layout-scales", LAYOUT_SCALES],
-                    capture_output=True, text=True, env=clean_env(True), timeout=1800)
+                    capture_output=True, text=True, timeout=1800,
+                    env=clean_env(True) | {"FRAMALEON_REPORT_URL": "http://127.0.0.1:9"})
                 violations = (Path(temp) / f"{size}-violations.txt").read_text()
                 self.assertEqual(result.returncode, 0, violations + result.stderr[-2000:])
                 self.assertEqual(violations, "", size)

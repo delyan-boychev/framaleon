@@ -187,6 +187,7 @@ public:
     bool finished() const { return finished_; }
     void printSummary();   // the run's processing statistics, to stderr
     bool failed() const { return failed_; }
+    std::string failure();   // why, or ""
 
 private:
     struct Slot {

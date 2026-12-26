@@ -30,6 +30,7 @@ text has to be listed there, and the test pictures have to be the ones that `tes
 | `src/worker.cpp`, `framaleon.py` | video files |
 | `models` | the networks' weights |
 | `tests` | tests, and their data |
+| `server` | receives the reports that users agree to send |
 | `third_party` | code from other projects |
 
 These environment variables help with testing:
@@ -43,4 +44,6 @@ These environment variables help with testing:
 | `FRAMALEON_RIFE_BITS=16\|32` | what RIFE precision Auto means, also for the test tools |
 | `FRAMALEON_PROFILE_RIFE=1` | print the times and the choice of RIFE's kernels |
 | `FRAMALEON_VRAM_CHECK=0` | start even if the video memory looks too small |
+| `FRAMALEON_REPORT_URL=http://127.0.0.1:PORT` | send reports to a server on this computer |
+| `FRAMALEON_REPORT_AFTER=SECONDS` | send the speed report earlier than after ten minutes |
 | `FRAMALEON_ALLOW_SOFTWARE=1` | accept a software Vulkan device |

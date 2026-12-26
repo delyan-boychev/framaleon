@@ -397,6 +397,7 @@ private:
         mode_ = mode;
         readDriverColors(format.fmt.pix);
         status_.device = device.name;
+        status_.model = device.model.empty() ? device.name : device.model;
         status_.soundName = device.soundName;
         status_.mode = mode.name();
         status_.colors = captureColors(settings, mode, driverColors_ ? &*driverColors_ : nullptr);

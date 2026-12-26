@@ -434,6 +434,8 @@ bool Ui::handleEvent(const SDL_Event& event, Engine* engine, UiActions& actions)
     if (key == SDLK_ESCAPE) {
         // Esc never quits: it is too easy to hit during a game.
         if (confirmQuit_) confirmQuit_ = false;
+        else if (askingReports()) answerReports(ReportChoice{}, actions);
+        else if (askingCrash()) answerCrash(false, actions);
         else settingsOpen_ = false;
         return true;
     }
@@ -1006,7 +1008,7 @@ UiActions Ui::draw(const VkContext& context, const Presenter& presenter, Engine*
     refresh(presenter, engine, now);
     watchOutputBudget(engine, now, actions);
     if (test_.stress) applyStress();
-    const bool panel = settingsOpen_ || confirmQuit_;
+    const bool panel = settingsOpen_ || confirmQuit_ || askingReports() || askingCrash();
     const bool active =
         now - lastMouse_ < config_.autoHideSec || panel || ImGui::IsAnyItemActive() || test_.controls;
     const bool cursor = now - lastMouse_ < std::min(2.0f, config_.autoHideSec) || panel;
@@ -1078,8 +1080,10 @@ UiActions Ui::draw(const VkContext& context, const Presenter& presenter, Engine*
     drawCaption();
     if (engine) drawNotice();
     if (confirmQuit_) drawQuitConfirm(actions);
+    else if (askingReports()) drawReportQuestion(actions);
+    else if (askingCrash()) drawCrashQuestion(actions);
     compare_ = false;
-    if (settingsOpen_) {
+    if (settingsOpen_ && !askingReports() && !askingCrash()) {
         const UiActions settings = drawSettings(engine, fullscreen);
         actions.quit |= settings.quit;
         actions.toggleFullscreen |= settings.toggleFullscreen;

@@ -78,7 +78,8 @@ def debian(build, temp, dist):
     (root / "DEBIAN").mkdir()
     (root / "DEBIAN/control").write_text(
         f"Package: framaleon\nVersion: {version}\nArchitecture: {arch}\nMaintainer: Framaleon <{HOMEPAGE}>\n"
-        f"Installed-Size: {size}\nDepends: {depends}, python3\nRecommends: ffmpeg, mesa-vulkan-drivers | vulkan-icd\n"
+        f"Installed-Size: {size}\nDepends: {depends}, python3\nRecommends: ffmpeg, "
+        "mesa-vulkan-drivers | vulkan-icd, libcurl4t64 | libcurl3t64-gnutls\n"
         f"Section: video\nPriority: optional\nHomepage: {HOMEPAGE}\nDescription: {SUMMARY}\n"
         " Takes the picture from a capture card, generates a new frame between every two\n"
         " frames of the game, and shows the result. Also works on video files.\n")

@@ -158,6 +158,7 @@ CaptureDevice describe(AVCaptureDevice* card) {
     CaptureDevice device;
     device.id = text(card.uniqueID);
     device.name = text(card.localizedName);
+    device.model = text(card.modelID);
     for (AVCaptureDeviceFormat* format in card.formats) {
         for (const auto& [mode, time] : modesOf(format)) {
             if (std::find(device.modes.begin(), device.modes.end(), mode) == device.modes.end()) device.modes.push_back(mode);
@@ -425,6 +426,7 @@ private:
         opened_ = hostSeconds();
         std::lock_guard lock(mutex_);
         status_.device = device.name;
+        status_.model = device.model.empty() ? device.name : device.model;
         status_.soundName = device.soundName;
         status_.mode = mode.name();
         if (status_.state != CaptureState::NoFrames) status_.state = CaptureState::Waiting;

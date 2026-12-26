@@ -7,6 +7,7 @@
 #include "live/engine.h"
 #include "live/pacing.h"
 #include "live/presenter.h"
+#include "live/report.h"
 #include "live/sound.h"
 #include "live/ui.h"
 #include "live/ui_probe.h"
@@ -37,6 +38,8 @@ extern "C" {
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -642,9 +645,10 @@ public:
         : folder_(folder), width_(width), height_(height) {
         static const char* const kStates[] = {"pill", "pill-controls", "bar", "compact", "controls", "detailed",
                                               "detailed-all", "settings-Picture",
-                                              "settings-Display", "settings-Overlay", "settings-Input",
-                                              "settings-Picture-end", "settings-Display-end", "settings-Input-end", "no-picture",
-                                              "toast", "quit-confirm"};
+                                              "settings-Display", "settings-Overlay", "settings-Input", "settings-Reports",
+                                              "settings-Picture-end", "settings-Display-end", "settings-Input-end",
+                                              "settings-Reports-end", "no-picture", "toast", "quit-confirm",
+                                              "reports", "reports-data", "crash", "crash-data"};
         for (float scale : scales) {
             for (const char* state : kStates) states_.push_back({scale, state});
         }
@@ -715,6 +719,9 @@ private:
         ui.hideToast();
         ui.closeSettings();
         ui.showQuitConfirm(name == "quit-confirm");
+        ui.test().askReports = name.rfind("reports", 0) == 0;
+        ui.test().askCrash = name.rfind("crash", 0) == 0;
+        ui.test().reportData = name == "reports-data" || name == "crash-data";
         ui.test().controls = name == "controls" || name == "pill-controls";
         int level = 1;
         if (name == "compact" || name == "controls" || name == "quit-confirm") level = 2;
@@ -762,6 +769,107 @@ SDL_DisplayID findScreen(const std::string& wanted) {
         if (wanted == std::to_string(i + 1) || all[i].name.find(wanted) != std::string::npos) return all[i].id;
     }
     throw std::runtime_error("no screen \"" + wanted + "\" (see --list-devices)");
+}
+
+RunMarker runMarker;
+
+// Where reports go. The environment variable is for tests with a server on this computer.
+std::string reportUrl() {
+    const char* const given = std::getenv("FRAMALEON_REPORT_URL");
+    if (given && std::string_view(given).rfind("http://127.0.0.1:", 0) == 0) return given;
+    return FRAMALEON_REPORT_URL;
+}
+
+// Names that a message may hold, but a report must not.
+std::vector<std::string> secretNames(const AppOptions& options, const std::string& configPath) {
+    std::vector<std::string> names{options.engine.input, configPath};
+    if (const size_t slash = options.engine.input.find_last_of("/\\"); slash != std::string::npos) {
+        names.push_back(options.engine.input.substr(slash + 1));
+    }
+    for (const char* name : {"HOME", "USERPROFILE", "USER", "USERNAME", "COMPUTERNAME", "HOSTNAME"}) {
+        if (const char* value = std::getenv(name)) names.push_back(value);
+    }
+    return names;
+}
+
+void addGpu(ReportFields& computer, const VkContext& context) {
+    VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
+    vkGetPhysicalDeviceProperties2(context.physical(), &properties);
+    VkPhysicalDeviceMemoryProperties memory{};
+    vkGetPhysicalDeviceMemoryProperties(context.physical(), &memory);
+    VkDeviceSize largest = 0;
+    for (uint32_t i = 0; i < memory.memoryHeapCount; ++i) {
+        if (memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) largest = std::max(largest, memory.memoryHeaps[i].size);
+    }
+    computer.emplace_back("graphics_card", context.deviceName());
+    computer.emplace_back("driver", std::string(driver.driverName) + " " + driver.driverInfo);
+    computer.emplace_back("graphics_memory_gb", std::round(double(largest) / (1 << 30)));
+}
+
+ReportFields computerFacts() {
+    ReportFields facts;
+    facts.emplace_back("system", systemName());
+    facts.emplace_back("processor", processorName());
+    facts.emplace_back("processor_threads", double(SDL_GetNumLogicalCPUCores()));
+    facts.emplace_back("memory_gb", std::round(SDL_GetSystemRAM() / 1024.0));
+    return facts;
+}
+
+// What a report says about the running app. `facts`: the parts of the computer that do not change.
+Report makeReport(const ReportFields& facts, Engine* engine, const Presenter& presenter, const Ui& ui, SDL_Window* window,
+                  double minutes) {
+    Report report;
+    report.computer = facts;
+    const SDL_DisplayMode* const mode = window ? SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window)) : nullptr;
+    if (mode) {
+        report.computer.emplace_back("screen", std::to_string(std::lround(float(mode->w) * mode->pixel_density)) + "x" +
+                                                   std::to_string(std::lround(float(mode->h) * mode->pixel_density)));
+    }
+    report.computer.emplace_back("refresh_hz", presenter.refreshHz());
+    if (!engine) return report;
+    const EngineSnapshot now = engine->snapshot();
+    const PresentStats shown = presenter.stats();
+    if (now.capturing && !now.capture.model.empty()) {
+        report.computer.emplace_back("capture_card", cleanModel(now.capture.model));
+        report.computer.emplace_back("capture_mode", now.capture.mode);
+    }
+    const LiveSettings settings = engine->settings();
+    report.settings = {{"frame_generation", settings.rife},
+                       {"motion_detail", settings.flow},
+                       {"motion_detail_auto", settings.autoFlow},
+                       {"hud_protection", settings.hud},
+                       {"hud_strength", double(settings.hudLooseness)},
+                       {"upscaling", settings.upscale},
+                       {"sharpening", double(settings.sharpen)},
+                       {"output_fps", 60.0 * settings.outputMultiple},
+                       {"rife_precision", settings.rifeBits},
+                       {"delay_auto", settings.autoDelay},
+                       {"sync", std::string(syncModeName(ui.config().sync))},
+                       {"repeated_frames", settings.repeats}};
+    report.speed = {{"minutes", std::round(minutes)},
+                    {"source", std::string(now.capturing ? "capture card" : "video file")},
+                    {"picture", std::to_string(now.outWidth) + "x" + std::to_string(now.outHeight)},
+                    {"game_fps", now.fpsIn},
+                    {"output_fps", now.fpsOut},
+                    {"gpu_ms", now.gpuP50},
+                    {"gpu_ms_slowest", now.gpuP99},
+                    {"delay_ms", now.latencyMs},
+                    {"delay_setting_ms", now.lookaheadMs},
+                    {"frames_real", double(now.real)},
+                    {"frames_generated", double(now.generated)},
+                    {"frames_late", double(now.late)},
+                    {"stalls", double(now.stalls)},
+                    {"refreshes_missed", double(shown.missed)}};
+    return report;
+}
+
+// A missing card is no fault.
+bool worthReporting(const std::string& problem) {
+    const auto ends = [&](std::string_view end) {
+        return problem.size() >= end.size() && problem.compare(problem.size() - end.size(), end.size(), end) == 0;
+    };
+    return !problem.empty() && problem != "no capture card found" && !ends("not found") && !ends("unplugged");
 }
 
 int runWindowed(const AppOptions& options) {
@@ -824,6 +932,13 @@ int runWindowed(const AppOptions& options) {
                                                                     : loadConfig(configPath);
     UiConfig uiConfig;
     readUiConfig(config, uiConfig);
+
+    Reporter reporter(reportUrl(), config);
+    const std::vector<std::string> secrets = secretNames(options, configPath);
+    std::string lastProblem;   // of the run before
+    if (reporter.available() && !configPath.empty()) {
+        lastProblem = cleanMessage(runMarker.start(configPath + ".running", secrets), secrets);
+    }
 
     ContextOptions contextOptions;
     contextOptions.offscreenPresenter = render;
@@ -979,6 +1094,31 @@ int runWindowed(const AppOptions& options) {
 
         std::unique_ptr<Engine> engine;
         std::unique_ptr<Sound> sound;
+        const double started = hostSeconds();
+        ReportFields facts = computerFacts();
+        addGpu(facts, context);
+        const auto report = [&] {
+            return makeReport(facts, engine.get(), presenter, ui, window, (hostSeconds() - started) / 60);
+        };
+        ui.setReports(&reporter, report, !configPath.empty());
+        const auto problemReport = [&](const std::string& problem) {
+            Report made = report();
+            std::vector<std::string> names = secrets;
+            if (engine) names.push_back(engine->captureStatus().device);
+            const SoundStatus used = sound ? sound->status() : SoundStatus{};
+            for (const std::string& name : {used.input, used.output, ui.input().capture.device, ui.input().sound.input,
+                                            ui.input().sound.output}) {
+                names.push_back(name);
+            }
+            made.problem = cleanMessage(problem, names);
+            return made;
+        };
+        const auto reportProblem = [&](const std::string& problem) { reporter.sendProblem(problemReport(problem)); };
+        const bool answeredBefore = !reporter.choice().open();   // who says no to the first question is not asked again
+        // The usual report comes after ten minutes, when the numbers have settled.
+        const char* const early = std::getenv("FRAMALEON_REPORT_AFTER");
+        const double usualAfter = early ? std::atof(early) : 600;
+        double reportsChecked = started;
         if (!options.pattern) {
             engineOptions.stats = &stats;
             engineOptions.outputWidth = presenter.width();
@@ -1011,6 +1151,7 @@ int runWindowed(const AppOptions& options) {
             writeUiConfig(ui.config(), config);
             writeInputConfig(ui.input(), config);
             if (engine) writeLiveSettings(engine->settings(), config);
+            reporter.write(config);
             if (!saveConfig(configPath, config)) {
                 std::fprintf(stderr, "Framaleon live: cannot write %s\n", configPath.c_str());
             }
@@ -1024,7 +1165,6 @@ int runWindowed(const AppOptions& options) {
             }
             if (actions.configChanged) saveSettings();
         };
-        const double started = hostSeconds();
         int64_t presents = 0, toggles = 0, cycles = 0;
         // Detect VRR again after any change of refresh rate, output rate or fullscreen.
         const double patternFps = 60.0 * options.engine.outputMultiple;
@@ -1081,6 +1221,24 @@ int runWindowed(const AppOptions& options) {
                 else toggleHud(*engine);
             }
             if (engine && engine->finished()) running = false;
+            if (const double now = hostSeconds(); engine && now - reportsChecked >= 1) {
+                reportsChecked = now;
+                if (!lastProblem.empty() && !reporter.choice().open()) {
+                    const std::string problem = std::exchange(lastProblem, {});
+                    if (answeredBefore && reporter.mayAsk()) {
+                        ui.askAboutCrash(problemReport(problem));
+                        reporter.asked();
+                    } else {
+                        reportProblem(problem);
+                    }
+                }
+                if (const auto problem = engine->captureStatus().problem; worthReporting(problem)) reportProblem(problem);
+                if (sound) {
+                    if (const auto problem = sound->status().problem; worthReporting(problem)) reportProblem("sound: " + problem);
+                }
+                if (now - started >= usualAfter && reporter.usualDue()) reporter.sendUsual(report());
+                if (reporter.takeChanged()) saveSettings();
+            }
             if (!running) break;
             if (window && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) {
                 SDL_Delay(10);
@@ -1185,6 +1343,7 @@ int runWindowed(const AppOptions& options) {
             if (layout && layout->finished()) running = false;
             ++presents;
         }
+        if (reporter.takeChanged()) saveSettings();
         sound.reset();
         if (engine) {
             // The next start begins with the delay that Auto found.
@@ -1197,6 +1356,7 @@ int runWindowed(const AppOptions& options) {
             engine->printSummary();
             engine->stop();
             status = engine->failed() ? 1 : 0;
+            if (engine->failed()) runMarker.failed(engine->failure());
             if (layout && layout->violations() > 0) {
                 std::fprintf(stderr, "Framaleon live: layout check: %lld violations\n", (long long)layout->violations());
                 status = 2;
@@ -1226,6 +1386,7 @@ int runWindowed(const AppOptions& options) {
         SDL_DestroyWindow(window);
     }
     SDL_Quit();
+    if (status != 1) runMarker.closed();
     return status;
 }
 
@@ -1292,6 +1453,7 @@ int main(int argc, char** argv) {
         return runWindowed(options);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "Framaleon live: %s\n", error.what());
+        runMarker.failed(error.what());
         return 1;
     }
 }

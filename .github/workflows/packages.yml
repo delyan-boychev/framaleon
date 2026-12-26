@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  FRAMALEON_REPORT_URL: https://framaleon-reports.dboychev.com   # built into the app; it asks before it sends (PRIVACY.md)
+
 jobs:
   linux:
     name: Debian 13
@@ -80,6 +83,8 @@ jobs:
           grep "Framaleon live" loaded.txt
           if grep "$(brew --prefix)" loaded.txt; then exit 1; fi
           hdiutil detach try
+      - name: The report server answers (it refuses an empty report)
+        run: build/framaleon-post-test "$FRAMALEON_REPORT_URL/v1/report" "{}" | tee answer.txt && grep -x 400 answer.txt
       - uses: actions/upload-artifact@v7
         with:
           name: macos
@@ -100,6 +105,9 @@ jobs:
           7z x dist\*.zip -otry > nul || exit /b
           set PATH=%SystemRoot%\System32
           try\Framaleon\framaleon-live.exe --version
+      - name: The report server answers (it refuses an empty report)
+        shell: bash
+        run: build/framaleon-post-test "$FRAMALEON_REPORT_URL/v1/report" "{}" | tee answer.txt && grep 400 answer.txt
       - uses: actions/upload-artifact@v7
         with:
           name: windows

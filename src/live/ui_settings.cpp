@@ -19,7 +19,8 @@ using rife::kFlowPresets;
 
 namespace {
 
-const char* const kTabs[] = {"Picture", "Display", "Overlay", "Input"};
+constexpr const char* kPrivacyUrl = "https://github.com/delyan-boychev/framaleon/blob/main/PRIVACY.md";
+const char* const kTabs[] = {"Picture", "Display", "Overlay", "Input", "Reports"};
 
 struct Help {
     const char* what;
@@ -96,6 +97,9 @@ void note(const ImVec4& color, const std::string& text) {
     ImGui::TextColored(color, "%s", text.c_str());
     ImGui::PopTextWrapPos();
 }
+
+const char* const kNewCode = "(a random number, new for each report)";
+ReportChoice allReports() { return {ReportChoice::kQuestion, true, true, true}; }
 
 // Radio buttons in a row, which wrap when it is full. Returns the index clicked, or -1.
 template <typename Label, typename Enabled>
@@ -578,6 +582,194 @@ void Ui::drawInputTab(Engine& engine, UiActions& actions) {
     actions.inputChanged = actions.configChanged = true;
 }
 
+bool Ui::askingReports() const {
+    if (test_.askReports) return true;
+    return askReports_ && reporter_->available() && reporter_->choice().open();
+}
+
+void Ui::answerReports(const ReportChoice& choice, UiActions& actions) {
+    ReportChoice answer = choice;
+    answer.answered = ReportChoice::kQuestion;
+    reporter_->choose(answer);
+    reportEdit_ = answer;
+    reportShown_ = false;
+    actions.configChanged = true;
+}
+
+// The boxes, for reportEdit_. Returns whether one was clicked.
+bool Ui::drawReportChoice() {
+    bool changed = false;
+    const auto box = [&](const char* label, bool& on, const char* what) {
+        changed |= ImGui::Checkbox(label, &on);
+        ImGui::Indent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
+        note(kGrey, what);
+        ImGui::Unindent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
+    };
+    box("Problems", reportEdit_.problems, "Crashes and errors, such as a capture card that does not open, with the settings used.");
+    box("Speed", reportEdit_.speed, "Frame rates, the graphics card's time, the delay and late frames, with the settings used.");
+    box("My computer", reportEdit_.computer,
+        "System, processor, memory, graphics card and driver, screen, and the capture card's model.");
+    return changed;
+}
+
+void Ui::drawReportData(const ReportChoice& choice, float height) {
+    if (const double now = hostSeconds(); now - reportMadeAt_ > 1) {
+        reportMadeAt_ = now;
+        Report report = makeReport_();
+        if (report.problem.empty()) report.problem = "(the error's text)";
+        const bool any = choice.problems || choice.speed || choice.computer;
+        reportText_ = any ? reportJson(report, choice, kNewCode) : "Nothing is sent.";
+    }
+    drawReportText(reportText_, height);
+}
+
+void Ui::drawReportText(const std::string& text, float height) {
+    ImGui::BeginChild("##data", ImVec2(0, height), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+    ImGui::PushFont(mono_, kFontSize * 0.8f);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+    ImGui::EndChild();
+}
+
+void Ui::drawReportsTab(UiActions& actions) {
+    if (reporter_->available()) {
+        ImGui::SeparatorText("Share with Framaleon's developer");
+        if (drawReportChoice()) {
+            const bool shown = reportShown_;
+            answerReports(reportEdit_, actions);
+            reportShown_ = shown;
+            reportMadeAt_ = -1e9;
+        }
+        ImGui::BeginDisabled(reportEdit_.problems);   // they are sent without asking
+        bool ask = reporter_->asks();
+        if (ImGui::Checkbox("Ask me after a crash", &ask)) {
+            reporter_->setAsk(ask);
+            actions.configChanged = true;
+        }
+        ImGui::EndDisabled();
+        note(kGrey, "Never sent: gameplay, pictures, sound, file names or your name.");
+        if (ImGui::Button(reportShown_ ? "Hide the data" : "Show the exact data")) reportShown_ = !reportShown_;
+        sameLineIfFits(buttonWidth("Privacy"));
+        if (ImGui::Button("Privacy")) SDL_OpenURL(kPrivacyUrl);
+        if (reportShown_ || test_.openAll) drawReportData(test_.openAll ? allReports() : reportEdit_, ImGui::GetFontSize() * 12);
+        const size_t sent = reporter_->sent();
+        ImGui::BeginDisabled(sent == 0);
+        if (ImGui::Button("Delete my reports")) reporter_->deleteSent();
+        ImGui::EndDisabled();
+        const std::string status = reporter_->status();
+        note(kGrey, !status.empty() ? status : sent == 0 ? std::string("No reports sent in the last 90 days.")
+                                             : format("%d sent in the last 90 days.", int(sent)));
+    }
+    ImGui::SeparatorText("Ask for help");
+    note(kGrey, "Copies all of the above as text. Nothing is sent: paste it into an e-mail or a GitHub issue.");
+    if (ImGui::Button("Copy report")) {
+        SDL_SetClipboardText(reportJson(makeReport_(), allReports(), "copied").c_str());
+        reportCopiedAt_ = hostSeconds();
+    }
+    if (hostSeconds() - reportCopiedAt_ < 3) note(kGreen, "Copied");
+}
+
+// A window in the middle, whose text scrolls on a small screen: the answers below it stay in sight.
+bool Ui::beginQuestion(const char* title, int answerRows) {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float margin = std::min(16 * scale(), 0.03f * std::min(viewport->WorkSize.x, viewport->WorkSize.y));
+    const float width = std::min(ImGui::GetFontSize() * 30, viewport->WorkSize.x - 2 * margin);
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
+                                   viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
+                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, viewport->WorkSize.y - 2 * margin));
+    ImGui::SetNextWindowBgAlpha(0.96f);
+    if (!ImGui::Begin(title, nullptr,
+                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
+                          ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::End();
+        return false;
+    }
+    const float answers = float(answerRows) * ImGui::GetFrameHeightWithSpacing() + 2 * style.WindowPadding.y + style.ItemSpacing.y;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(ImGui::GetFontSize() * 4,
+        viewport->WorkSize.y - 2 * margin - ImGui::GetFrameHeight() - answers)));
+    ImGui::BeginChild("##text", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened);
+    return true;
+}
+
+void Ui::endQuestionText() {
+    ImGui::EndChild();
+    ImGui::Separator();
+}
+
+void Ui::drawReportQuestion(UiActions& actions) {
+    if (!beginQuestion("Help improve Framaleon?", 2)) return;
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted("Choose what you want to share. You can change this at any time in the settings.");
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    if (drawReportChoice()) reportMadeAt_ = -1e9;
+    ImGui::Spacing();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted("Never sent: gameplay, pictures, sound, file names or your name.");
+    ImGui::PopTextWrapPos();
+    note(kGrey, "Reports go to the developer's own server at Cloudflare and are deleted after 90 days. You can delete "
+                "yours earlier in the settings.");
+    if (ImGui::Button(reportShown_ ? "Hide the data" : "Show the exact data")) reportShown_ = !reportShown_;
+    sameLineIfFits(buttonWidth("Privacy"));
+    if (ImGui::Button("Privacy")) SDL_OpenURL(kPrivacyUrl);
+    if (reportShown_ || test_.reportData) drawReportData(test_.reportData ? allReports() : reportEdit_, ImGui::GetFontSize() * 10);
+    endQuestionText();
+    if (ImGui::Button("Send nothing (Esc)")) answerReports(ReportChoice{}, actions);
+    // The boxes start empty: a box that is already ticked is no consent. One click still shares everything.
+    const bool ticked = reportEdit_.problems || reportEdit_.speed || reportEdit_.computer;
+    const char* const share = ticked ? "Share what I ticked" : "Share all three";
+    sameLineIfFits(buttonWidth(share));
+    if (ImGui::Button(share)) answerReports(ticked ? reportEdit_ : allReports(), actions);
+    ImGui::End();
+}
+
+void Ui::answerCrash(bool send, UiActions& actions) {
+    if (send && crash_) {
+        reporter_->sendAgreed(*crash_);
+        showMessage("Thank you");
+    }
+    if (crashNoMore_) reporter_->setAsk(false);
+    crashNoMore_ = false;
+    crash_.reset();
+    reportShown_ = false;
+    actions.configChanged = true;
+}
+
+void Ui::drawCrashQuestion(UiActions& actions) {
+    if (!beginQuestion("Framaleon did not close normally", 4)) return;
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted("Something went wrong last time. Send a report, to help fix it? It holds the error "
+                           "and your settings.");
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Never sent: gameplay, pictures, sound, file names or your name.");
+    ImGui::PopTextWrapPos();
+    if (ImGui::Button(reportShown_ ? "Hide the data" : "Show the exact data")) reportShown_ = !reportShown_;
+    sameLineIfFits(buttonWidth("Privacy"));
+    if (ImGui::Button("Privacy")) SDL_OpenURL(kPrivacyUrl);
+    if (reportShown_ || test_.reportData) {
+        Report report = crash_ ? *crash_ : makeReport_();
+        if (!crash_) report.problem = "The app did not close normally";
+        drawReportText(reportJson(report, {ReportChoice::kQuestion, true, false, false}, kNewCode), ImGui::GetFontSize() * 10);
+    }
+    endQuestionText();
+    ImGui::Checkbox("Don't ask again", &crashNoMore_);
+    if (ImGui::Button("No (Esc)")) answerCrash(false, actions);
+    sameLineIfFits(buttonWidth("Always send problems"));
+    if (ImGui::Button("Always send problems")) {
+        ReportChoice choice = reporter_->choice();
+        choice.problems = true;
+        answerReports(choice, actions);
+        answerCrash(true, actions);
+    }
+    sameLineIfFits(buttonWidth("Send this report"));
+    if (ImGui::Button("Send this report")) answerCrash(true, actions);
+    ImGui::End();
+}
+
 UiActions Ui::drawSettings(Engine* engine, bool fullscreen) {
     UiActions actions;
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -618,7 +810,8 @@ UiActions Ui::drawSettings(Engine* engine, bool fullscreen) {
     if (ImGui::BeginTabBar("tabs", tabFlags)) {
         for (const char* tab : kTabs) {
             const std::string name = tab;
-            if (!engine && name != "Display" && name != "Overlay") continue;
+            if (!engine && name != "Display" && name != "Overlay" && name != "Reports") continue;
+            if (name == "Reports" && !reporter_) continue;
             if (!ImGui::BeginTabItem(tab, nullptr, test_.tab == name ? ImGuiTabItemFlags_SetSelected : 0)) continue;
             ImGui::BeginChild("content", ImVec2(0, -help - footer), ImGuiChildFlags_NavFlattened);
             if (test_.scrollDown) ImGui::SetScrollY(ImGui::GetScrollMaxY());
@@ -626,6 +819,7 @@ UiActions Ui::drawSettings(Engine* engine, bool fullscreen) {
             if (name == "Display") drawDisplayTab(engine, fullscreen, actions);
             if (name == "Overlay") drawOverlayTab(actions);
             if (name == "Input") drawInputTab(*engine, actions);
+            if (name == "Reports") drawReportsTab(actions);
             ImGui::EndChild();
             ImGui::EndTabItem();
         }

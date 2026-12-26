@@ -144,6 +144,18 @@ void Engine::runToEnd() {
     if (error_) std::rethrow_exception(error_);
 }
 
+std::string Engine::failure() {
+    std::lock_guard lock(queueMutex_);
+    if (!error_) return "";
+    try {
+        std::rethrow_exception(error_);
+    } catch (const std::exception& error) {
+        return error.what();
+    } catch (...) {
+        return "unknown error";
+    }
+}
+
 FileSourceOptions Engine::fileOptions() const {
     FileSourceOptions file;
     file.path = options_.input;

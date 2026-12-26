@@ -28,6 +28,7 @@ struct CaptureMode {
 struct CaptureDevice {
     std::string id;     // what the system calls it (Linux: /dev/video0); may change when it is plugged in again
     std::string name;   // the card's own name
+    std::string model;  // for reports: macOS names some devices after their owner. Empty: the name
     std::vector<CaptureMode> modes;
     std::string soundName;   // the sound card that belongs to it, or ""
 };
@@ -75,6 +76,7 @@ enum class CaptureState {
 struct CaptureStatus {
     CaptureState state = CaptureState::Waiting;
     std::string device, soundName;   // the card in use, by name
+    std::string model;               // CaptureDevice::model, or its name
     std::string mode;                // its mode's name
     CaptureColors colors;
     int64_t skipped = 0;    // frames passed over to stay at the newest one

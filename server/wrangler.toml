@@ -1,0 +1,24 @@
+# The Cloudflare Worker that receives Framaleon's reports. See README.md in this folder.
+name = "framaleon-reports"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+routes = [{ pattern = "framaleon-reports.dboychev.com", custom_domain = true }]
+
+# No request logs: they would hold IP addresses.
+[observability]
+enabled = false
+
+[triggers]
+crons = ["17 3 * * *"]   # deletes old reports
+
+[[d1_databases]]
+binding = "DB"
+database_name = "framaleon-reports"
+database_id = "eaa53fe6-c420-41bd-9c9d-d572a499ee35"
+
+# Counted in memory at Cloudflare, not stored.
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }

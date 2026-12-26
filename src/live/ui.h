@@ -5,11 +5,13 @@
 #include "live/engine.h"
 #include "live/pacing.h"
 #include "live/presenter.h"
+#include "live/report.h"
 #include "live/run_stats.h"
 #include "live/sound.h"
 #include "vk/device_choice.h"
 
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
@@ -99,6 +101,9 @@ struct UiTest {
     std::string caption;     // shown at the bottom (demo)
     bool noPicture = false;  // the message for a missing card
     bool controls = false;   // the controls shown as if the mouse had moved
+    bool askReports = false; // the question about reports
+    bool askCrash = false;   // the question after a crash
+    bool reportData = false; // with the data shown
 };
 
 class Ui {
@@ -143,6 +148,15 @@ public:
     // What "Reset to defaults" goes back to.
     void setDefaults(const LiveSettings& settings) { defaults_ = settings; }
     void openSettings() { settingsOpen_ = true; }
+    // Without a reporter that can send, there is no question and only "Copy report".
+    void setReports(Reporter* reporter, std::function<Report()> make, bool ask) {
+        reporter_ = reporter;
+        askReports_ = ask;
+        makeReport_ = std::move(make);
+        reportEdit_ = reporter->choice();
+    }
+    // Asks whether to send this report about the last run.
+    void askAboutCrash(Report report) { crash_ = std::move(report); }
     void setPacing(const PacingInfo& pacing) { pacing_ = pacing; }
     void setStats(RunStats* stats) { stats_ = stats; }
     void setSound(const SoundStatus& sound) { sound_ = sound; }
@@ -189,6 +203,18 @@ private:
     void drawDelay(Engine& engine, UiActions& actions);
     void drawOverlayTab(UiActions& actions);
     void drawInputTab(Engine& engine, UiActions& actions);
+    void drawReportsTab(UiActions& actions);
+    bool drawReportChoice();
+    void drawReportData(const ReportChoice& choice, float height);
+    void drawReportText(const std::string& text, float height);
+    void drawReportQuestion(UiActions& actions);
+    void answerReports(const ReportChoice& choice, UiActions& actions);
+    bool askingReports() const;
+    void drawCrashQuestion(UiActions& actions);
+    void answerCrash(bool send, UiActions& actions);
+    bool askingCrash() const { return test_.askCrash || crash_.has_value(); }
+    bool beginQuestion(const char* title, int answerRows);   // then the text, endQuestionText() and the answers
+    void endQuestionText();
     void refreshDevices();
 
     SDL_Window* window_;
@@ -210,6 +236,15 @@ private:
     InputConfig input_;
     SoundStatus sound_;
     bool compare_ = false;             // "Hold to compare" is held
+    Reporter* reporter_ = nullptr;
+    std::function<Report()> makeReport_;
+    bool askReports_ = false;          // ask on the first start
+    ReportChoice reportEdit_;          // the ticked boxes of the question
+    std::optional<Report> crash_;      // ask about it
+    bool crashNoMore_ = false;         // "Don't ask again" is ticked
+    bool reportShown_ = false;         // the data is shown
+    std::string reportText_;
+    double reportMadeAt_ = -1e9, reportCopiedAt_ = -1e9;
     // Sliders that apply when they are let go.
     float sharpenEdit_ = -1, scaleEdit_ = 0, delayEdit_ = 0;
     bool customDelay_ = false;   // Custom was chosen, also while its value is a preset's

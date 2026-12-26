@@ -74,7 +74,8 @@ What else you need:
 | Windows | nothing but your graphics driver | Python 3.12 or newer, and [FFmpeg](https://ffmpeg.org/download.html#build-windows) in your `PATH` |
 | Debian 13 | your graphics driver; `apt` installs the rest | nothing more, `apt` installs Python and FFmpeg too |
 
-Framaleon runs entirely on your computer and does not need the internet.
+Framaleon runs entirely on your computer and does not need the internet. If you want to help, you can let it send reports about
+problems, speed and your computer. It asks on the first start and sends nothing without your yes: see [PRIVACY.md](PRIVACY.md).
 
 ### Build from source
 

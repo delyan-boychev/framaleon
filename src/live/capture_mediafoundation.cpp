@@ -283,7 +283,10 @@ std::vector<ComPtr<IMFActivate>> findCards() {
 }
 
 HRESULT describe(IMFActivate* card, CaptureDevice& device) {
-    device = {idOf(card), textOf(card, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME), {}, soundNameOf(card)};
+    device = {};
+    device.id = idOf(card);
+    device.name = textOf(card, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
+    device.soundName = soundNameOf(card);
     std::lock_guard lock(knownMutex);
     if (const auto known = knownModes.find(device.id); known != knownModes.end()) {
         device.modes = known->second;
@@ -474,6 +477,7 @@ private:
         opened_ = hostSeconds();
         std::lock_guard lock(mutex_);
         status_.device = device.name;
+        status_.model = device.model.empty() ? device.name : device.model;
         status_.soundName = device.soundName;
         status_.mode = mode.name();
         if (failing_) return S_OK;   // the message stays until a frame comes
