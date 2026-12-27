@@ -11,7 +11,8 @@ Real-time frame generation for consoles and gameplay videos. Framaleon is an app
 | System | File | State |
 |---|---|---|
 | Mac with Apple silicon | `Framaleon-{version}-macos-arm64.dmg` | Ready |
-| Windows 11 | `Framaleon-{version}-windows-x64.zip` | Preview |
+| Windows 11 | `Framaleon-{version}-windows-x64-setup.exe` | Preview |
+| Windows 11, without installing | `Framaleon-{version}-windows-x64.zip` | Preview |
 | Debian 13 | `framaleon_{version}_amd64.deb` | Preview |
 
 - **macOS** blocks the first start, because the app is not signed with a paid Apple account. Open System Settings, Privacy & Security, and click "Open Anyway". Then allow the camera and the microphone: macOS treats a capture card as both.

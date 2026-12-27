@@ -10,6 +10,8 @@ options stop working as before, the second for new features, the third for fixes
 - When Windows or macOS does not let the app use the capture card, it says why, and a button opens the right page of the
   settings. On Windows the picture then starts by itself.
 - When there is no sound, the app says why: not allowed, turned off in the system, or not found.
+- An installer for Windows. It needs no administrator, adds Framaleon to the Start menu, and to `PATH` if you want, keeps your
+  settings when you install a newer version, and can be removed in the Windows settings. The zip file stays.
 
 ### Better
 
