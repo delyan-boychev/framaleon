@@ -13,17 +13,15 @@
 Framaleon is an app that makes games look smoother. It takes the picture from a capture card or a video file and generates new
 frames between the real ones. The game does not have to support it, and nothing is installed on the console.
 
-| | |
-|---|---|
-| **How it works** | RIFE 4.6, a neural network we fine-tuned for games, finds the motion between two frames and generates the one in between. We test it against real 60 fps recordings |
-| **HUD** | A second small network finds text, maps and counters and keeps them from smearing |
-| **Speed** | 20 ms per frame of the game at 1080p on a GTX 1050 Ti from 2016. A 30 fps game leaves 33 ms |
-| **Delay** | 30 to 75 ms, chosen automatically |
-| **Input** | A capture card, or a video file |
-| **Output** | 60 fps, or 120 fps with a fast graphics card and a 120 Hz screen |
-| **Upscaling** | To 1440p and 4K with Lanczos, NVIDIA Image Scaling or, on macOS, MetalFX, and optional sharpening |
-| **Sound** | From the capture card, in sync with the picture |
-| **Runs on** | macOS, and as a preview Windows and Linux, all with Vulkan |
+- **Frame generation:** RIFE 4.6, a neural network we fine-tuned for games, finds the motion between two frames and generates
+  the one in between. We test it against real 60 fps recordings.
+- **HUD protection:** a second small network finds text, maps and counters and keeps them from smearing.
+- **Speed:** 20 ms for each frame of the game at 1080p on a GTX 1050 Ti from 2016. At 30 fps there are 33 ms.
+- **Delay:** 30 to 75 ms, chosen automatically.
+- **Output:** 60 fps, or 120 fps with a fast graphics card and a 120 Hz screen.
+- **Upscaling:** to 1440p and 4K with Lanczos, NVIDIA Image Scaling or, on macOS, MetalFX, and optional sharpening.
+- **Sound:** from the capture card, in sync with the picture.
+- **Systems:** macOS, and as a preview Windows and Linux.
 
 **[Download for macOS, Windows and Linux](https://github.com/delyan-boychev/framaleon/releases/latest)** · [Watch the video](https://youtu.be/0-h9qRFQSio)
 
