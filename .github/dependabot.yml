@@ -1,0 +1,10 @@
+# Once a month, one pull request with the new versions of the actions that the workflows use.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/*"]
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

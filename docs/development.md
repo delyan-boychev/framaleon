@@ -25,6 +25,10 @@ text has to be listed there, and the test pictures have to be the ones that `tes
 `python3 scripts/lint.py` finds unused includes and imports, wrong order and bad practices in the C++ and Python code. It needs
 clang-tidy, [ruff](https://docs.astral.sh/ruff/) and a finished build. `--fix` repairs the order.
 
+Changes that players notice go into `CHANGELOG.md`, below New, Better or Fixed, in words they understand. For a release,
+`python3 scripts/release.py prepare VERSION` sets the version and the date. The tag then builds the downloads and a draft of the
+release page, made from the changelog and `.github/release.md`.
+
 | Folder | |
 |---|---|
 | `src/live` | the live app: capture, sound, timing, display, settings |

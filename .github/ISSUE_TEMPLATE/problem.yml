@@ -1,0 +1,56 @@
+name: Problem or test result
+description: Something does not work, or you tried Framaleon on your computer and want to tell us how it went
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Everything you write here is public. For a security problem, please use the private form instead: go back and choose
+        "Security problem".
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you see, and what did you expect? If everything works, just say so.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - macOS
+        - Windows 11
+        - Windows 10
+        - Debian 13
+        - Another Linux
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Framaleon version
+      description: The number in the name of the file you downloaded, or "built from source".
+      placeholder: 1.0.3
+    validations:
+      required: true
+  - type: input
+    id: graphics
+    attributes:
+      label: Graphics card, or Mac model
+      placeholder: GTX 1050 Ti
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Capture card and console
+      description: Leave it empty if you used a video file.
+      placeholder: Elgato HD60 X, Xbox Series S
+  - type: textarea
+    id: report
+    attributes:
+      label: Copied report
+      description: >
+        If the app starts: press F2, open Reports, click "Copy report" and paste it here. It has your settings, the speed and
+        your computer's parts, but no names, files or pictures.
+      render: json

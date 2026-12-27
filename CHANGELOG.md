@@ -5,17 +5,29 @@ options stop working as before, the second for new features, the third for fixes
 
 ## 1.0.3 (not released yet)
 
-- Windows: when the capture card is not allowed, the app says why, and a button opens the right page of the settings. The
-  picture then starts by itself.
-- The capture card's sound is found more often: also when the system adds it later than the picture, and in Windows also by
-  the card's model. If it is turned off or not allowed, the app says so.
+### New
+
+- When Windows or macOS does not let the app use the capture card, it says why, and a button opens the right page of the
+  settings. On Windows the picture then starts by itself.
+- When there is no sound, the app says why: not allowed, turned off in the system, or not found.
+
+### Better
+
+- The capture card's sound is found more often: also when the system adds it later than the picture, and on Windows by the
+  device it belongs to.
 - The app starts with a capture card when there are other cameras too, and never with a webcam. You can still choose one in
   the settings.
 - Reports, if you share them, say more: whether the picture stopped and why, the sound, the permissions, frames the card lost,
   the graphics card's time in parts, and the last thing done before a problem. Because this is new, the app asks again what
   you want to share. [PRIVACY.md](PRIVACY.md) lists everything.
 - Reports measure the speed only while there is a picture.
-- Fixed: a report about a card or a sound device that did not open could hold the device's name.
+
+### Fixed
+
+- Reports about a card or a sound device that did not open could hold the device's name.
+- On Linux and macOS, the message flickered when a card opened and stopped again at once.
+- The button for the camera settings could stay on a later message that had nothing to do with it.
+- Two small memory leaks, one of them while the Input settings were open.
 
 ## 1.0.2 (2026-12-27)
 

@@ -13,6 +13,19 @@ env:
   FRAMALEON_REPORT_URL: https://framaleon-reports.dboychev.com   # built into the app; it asks before it sends (PRIVACY.md)
 
 jobs:
+  notes:
+    name: Release page
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          test "$(python3 framaleon.py --version)" = "Framaleon ${TAG#v}"
+          python3 scripts/release.py notes "${TAG#v}"
+
   linux:
     name: Debian 13
     runs-on: ubuntu-latest
@@ -117,7 +130,7 @@ jobs:
   release:
     name: Draft release
     if: github.ref_type == 'tag'
-    needs: [linux, linux-try, macos, windows]
+    needs: [notes, linux, linux-try, macos, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -131,7 +144,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          test "$(python3 framaleon.py --version)" = "Framaleon ${TAG#v}"
+          python3 scripts/release.py notes "${TAG#v}" > notes.md
           cd dist
           sha256sum * > SHA256SUMS
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "Framaleon ${TAG#v}" --notes-file ../CHANGELOG.md *
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "Framaleon ${TAG#v}" --notes-file ../notes.md *
