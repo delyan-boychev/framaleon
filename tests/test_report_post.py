@@ -21,9 +21,9 @@ class LocalServer(http.server.ThreadingHTTPServer):
 
 
 class Server:
-    """Keeps what it receives, as (path, JSON). With `status` it can refuse."""
+    """Keeps what it receives, as (path, JSON). With `status` it can refuse, or only the first `refuse` times."""
 
-    def __init__(self, status=204, delay=0):
+    def __init__(self, status=204, delay=0, refuse=None):
         self.got, self.headers, outer = [], [], self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -33,7 +33,7 @@ class Server:
                 outer.headers.append(dict(self.headers))
                 time.sleep(delay)
                 try:
-                    self.send_response(status)
+                    self.send_response(status if refuse is None or len(outer.got) <= refuse else 204)
                     self.end_headers()
                 except OSError:
                     pass   # the app has given up

@@ -304,6 +304,13 @@ bool Reporter::mayAsk() const {
     return available() && !choice_.open() && !choice_.problems && ask_ && !sentToday("asked");
 }
 
+void Reporter::choose(const ReportChoice& choice) {
+    choice_ = choice;
+    if (choice.any()) return;
+    std::lock_guard lock(mutex_);   // no longer wanted: a report that waits for another try
+    std::erase_if(jobs_, [](const Job& job) { return !job.code.empty() && job.tries > 0; });
+}
+
 void Reporter::asked() {
     std::lock_guard lock(mutex_);
     remember("asked");
@@ -344,7 +351,7 @@ void Reporter::send(const Report& report, const ReportChoice& choice, const std:
     remember(key);
     // Kept from now on: the answer can get lost although the report arrived.
     codes_[code] = day_;
-    jobs_.push_back({code, reportJson(report, choice, code), {}});
+    jobs_.push_back({.code = code, .body = reportJson(report, choice, code), .codes = {}});
     wake_.notify_all();
 }
 
@@ -378,6 +385,8 @@ bool Reporter::takeChanged() {
     return std::exchange(changed_, false);
 }
 
+constexpr std::chrono::seconds kRetryAfter[] = {std::chrono::seconds(5), std::chrono::minutes(1), std::chrono::minutes(10)};
+
 void Reporter::run() {
     std::unique_lock lock(mutex_);
     while (true) {
@@ -388,8 +397,14 @@ void Reporter::run() {
             wake_.wait(lock, [&] { return stopping_ || !jobs_.empty(); });
             if (stopping_) return;
         }
-        const Job job = std::move(jobs_.front());
-        jobs_.pop_front();
+        const auto next = std::ranges::min_element(jobs_, {}, &Job::due);
+        if (!closing_ && next->due > std::chrono::steady_clock::now()) {
+            wake_.wait_until(lock, std::chrono::steady_clock::time_point(next->due));
+            continue;
+        }
+        Job job = std::move(*next);
+        jobs_.erase(next);
+        if (!job.code.empty() && !codes_.contains(job.code)) continue;   // deleted in the meantime
         sending_ = true;
         lock.unlock();
         const int answer = postJson(url_ + (job.code.empty() ? "/v1/delete" : "/v1/report"), job.body);
@@ -397,6 +412,12 @@ void Reporter::run() {
         const bool done = answer >= 200 && answer < 300;
         if (!job.code.empty()) {
             std::fprintf(stderr, "Framaleon live: report %s\n", done ? "sent" : "not sent");
+            // The same code again is safe: the server keeps one report for each.
+            const bool busy = answer == 0 || answer == 429 || answer >= 500;
+            if (busy && !closing_ && job.tries < int(std::size(kRetryAfter))) {
+                job.due = std::chrono::steady_clock::now() + kRetryAfter[job.tries++];
+                jobs_.push_back(std::move(job));
+            }
             continue;
         }
         if (done) {
@@ -409,6 +430,8 @@ void Reporter::run() {
 
 void Reporter::finish(double seconds) {
     std::unique_lock lock(mutex_);
+    closing_ = true;
+    wake_.notify_all();
     idle_.wait_for(lock, std::chrono::duration<double>(seconds), [&] { return jobs_.empty() && !sending_; });
 }
 

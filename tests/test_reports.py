@@ -253,6 +253,15 @@ class ReportTests(unittest.TestCase):
                 self.assertIn("report not sent", log)
                 self.assertLess(time.monotonic() - started, 20)
 
+    def test_tries_again_when_the_server_is_busy(self):
+        config = YES + "reports.speed=1\n"
+        for status, script, tries in ((503, "9 wait\n", 2), (503, "2.5 wait\n", 2), (400, "9 wait\n", 1)):
+            with self.subTest(status=status, script=script), Server(status=status, refuse=1) as server:
+                _, log, code, _ = self.play(server.url, config, script=script)
+                self.assertEqual((code, len(server.got)), (0, tries))   # the second try after 5 s, or when the app closes
+                self.assertEqual(len({report["code"] for _, report in server.got}), 1)
+                self.assertEqual(log.count("report sent"), tries - 1)
+
     def test_a_build_without_a_server_asks_nothing(self):
         saved, log, code, marker = self.play("https://example.com", script="1 click Share all three\n3 wait\n")
         self.assertEqual((code, marker), (0, None))

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // node --test server/*.test.mjs       (Node 24 or newer: it has SQLite, which D1 is made of)
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
 
@@ -9,14 +9,18 @@ import worker from "./worker.js";
 
 const CODE = "0123456789abcdef0123456789abcdef";
 const REPORT = { code: CODE, version: "1.0.2", system: "Linux" };
+const MIGRATIONS = new URL("migrations/", import.meta.url);
+const migrate = (name) => db.exec(readFileSync(new URL(name, MIGRATIONS), "utf8"));
 let db, env, allowed;
 
 beforeEach(() => {
     db = new DatabaseSync(":memory:");
-    db.exec(readFileSync(new URL("schema.sql", import.meta.url), "utf8"));
+    readdirSync(MIGRATIONS).sort().forEach(migrate);
     allowed = true;
     env = {
-        DB: { prepare: (sql) => ({ bind: (...values) => ({ run: async () => db.prepare(sql).run(...values) }) }) },
+        DB: { prepare: (sql) => ({ bind: (...values) => ({
+            run: async () => db.prepare(sql).run(...values), first: async () => db.prepare(sql).get(...values) ?? null,
+        }) }) },
         LIMIT: { limit: async () => ({ success: allowed }) },
     };
 });
@@ -75,8 +79,43 @@ test("deletes by code", async () => {
 test("deletes reports after 90 days", async () => {
     const day = Math.floor(Date.now() / 86400000);
     for (const [i, age] of [0, 90, 91, 400].entries()) {
-        db.prepare("INSERT INTO reports (code, day, version, system) VALUES (?, ?, '1', 'Linux')").run(String(i), day - age);
+        db.prepare("INSERT INTO reports (code, day, version, system) VALUES (?, ?, '1', 'Linux')").run(String(i).repeat(32), day - age);
     }
     await worker.scheduled({}, env);
     assert.deepEqual(rows().map((row) => day - row.day), [0, 90]);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM days").get().n, 2);
+});
+
+test("a flood ends at the day's limit, and deleting still works", async () => {
+    await send("/v1/report", REPORT);
+    db.exec("UPDATE days SET reports = 5000");
+    assert.equal(await send("/v1/report", { ...REPORT, code: "e".repeat(32) }), 503);
+    assert.equal(rows().length, 1);
+    assert.equal(await send("/v1/delete", { codes: [CODE] }), 204);
+    assert.equal(rows().length, 0);
+});
+
+test("says so when the database fails", async () => {
+    db.close();
+    assert.equal(await send("/v1/report", REPORT), 503);
+    assert.equal(await send("/v1/delete", { codes: [CODE] }), 503);
+});
+
+test("the table itself refuses what is no report", () => {
+    const insert = (code, system, speed) => db.prepare(
+        "INSERT INTO reports (code, day, version, system, speed) VALUES (?, 20814, '1.1.0', ?, ?)").run(code, system, speed);
+    assert.throws(() => insert("short", "Linux", null));
+    assert.throws(() => insert(CODE, "Amiga", null));
+    assert.throws(() => insert(CODE, "Linux", "no json"));
+    insert(CODE, "Linux", "{}");
+});
+
+test("a new version of the database keeps the old reports", () => {
+    db = new DatabaseSync(":memory:");
+    migrate("0001_reports.sql");
+    db.exec(`INSERT INTO reports VALUES ('${CODE}', 20814, '1.0.2', 'Windows', 'it broke', '{}', NULL, '{"system": "11"}')`);
+    migrate("0002_strict.sql");
+    const [row] = rows();
+    assert.deepEqual([row.code, row.problem, row.state, row.computer], [CODE, "it broke", null, '{"system": "11"}']);
+    assert.deepEqual({ ...db.prepare("SELECT * FROM days").get() }, { day: 20814, reports: 1 });
 });

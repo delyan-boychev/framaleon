@@ -1,0 +1,23 @@
+name: Report server
+
+# Once a day: sends a report to the live server and deletes it again. GitHub writes to us when it fails.
+on:
+  schedule:
+    - cron: "43 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Live check
+    if: github.repository == 'delyan-boychev/framaleon'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node server/upgrade.mjs --check
