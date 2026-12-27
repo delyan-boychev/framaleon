@@ -64,7 +64,7 @@ ConfirmUninstall=Remove %1 from this computer?
 
 [CustomMessages]
 Desktop=Put an icon on the desktop
-Path=Let me start framaleon-live from a terminal (PATH)
+Path=Let me start Framaleon from a terminal (PATH)
 Start=Start Framaleon now
 DeleteSettings=Delete your Framaleon settings too?
 
@@ -80,6 +80,7 @@ Source: "{#Folder}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cre
 Type: files; Name: "{app}\*.dll"; Check: IsUpdate
 Type: filesandordirs; Name: "{app}\shaders"; Check: IsUpdate
 Type: filesandordirs; Name: "{app}\models"; Check: IsUpdate
+Type: filesandordirs; Name: "{app}\python"; Check: IsUpdate
 Type: filesandordirs; Name: "{app}\third_party"; Check: IsUpdate
 
 [Icons]

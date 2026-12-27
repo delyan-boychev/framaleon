@@ -12,12 +12,12 @@ Real-time frame generation for consoles and gameplay videos. Framaleon is an app
 |---|---|---|
 | Mac with Apple silicon | `Framaleon-{version}-macos-arm64.dmg` | Ready |
 | Windows 11 | `Framaleon-{version}-windows-x64-setup.exe` | Preview |
-| Windows 11, without installing | `Framaleon-{version}-windows-x64.zip` | Preview |
 | Debian 13 | `framaleon_{version}_amd64.deb` | Preview |
 
 - **macOS** blocks the first start, because the app is not signed with a paid Apple account. Open System Settings, Privacy & Security, and click "Open Anyway". Then allow the camera and the microphone: macOS treats a capture card as both.
 - **Windows** may warn about an unknown publisher: click "More info", then "Run anyway".
 - **Debian:** `sudo apt install ./framaleon_{version}_amd64.deb`
+- **If you have 1.0.2 or older:** install this version once by hand. After that, Framaleon has in-app updates. Your settings stay as they are.
 
 Preview means: tested on a GTX 1050 Ti, but not yet with a real capture card, its sound and a monitor. If you try it, we would really appreciate [a report](https://github.com/delyan-boychev/framaleon#help-with-testing), also when everything works.
 

@@ -39,8 +39,11 @@ bool mainButton(const char* label) {
 
 #ifdef __APPLE__
 constexpr const char* kNextStep = "Then open the file, close Framaleon and drag the new one to Applications.";
+// Without a paid Apple account, every version is a new app for macOS.
+constexpr const char* kRestart = "Takes a few seconds. macOS may ask for the camera again.";
 #else
 constexpr const char* kNextStep = "Then open the file. It replaces the old version.";
+constexpr const char* kRestart = "It only takes a few seconds.";
 #endif
 
 } // namespace
@@ -118,7 +121,7 @@ void Ui::drawUpdate(UiActions& actions) {
             if (nextButton("Not now")) updater_->installAtClose(false);
             break;
         }
-        wrapped(kGrey, "It only takes a few seconds.");
+        wrapped(kGrey, kRestart);
         if (mainButton("Restart now")) actions.installUpdate = true;
         if (nextButton("When I close Framaleon") && updater_) updater_->installAtClose(true);
         break;

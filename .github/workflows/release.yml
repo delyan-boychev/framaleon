@@ -44,6 +44,7 @@ jobs:
           [ "$GITHUB_REF" = refs/heads/main ] || stop "A release is made from main"
           [ "$(python3 framaleon.py --version)" = "Framaleon $VERSION" ] || stop "The code has another version"
           python3 scripts/release.py notes "$VERSION" >> "$GITHUB_STEP_SUMMARY" || stop "The changelog is not ready"
+          if grep -q "not released yet" README.md; then stop "The README still says that something is not released yet"; fi
           git ls-remote --exit-code origin "refs/tags/v$VERSION" && stop "$VERSION is already released"
           tests=$(gh run list --workflow tests.yml --commit "$GITHUB_SHA" --json conclusion --jq '.[0].conclusion')
           [ "$tests" = success ] || stop "The tests of this commit have not passed: ${tests:-no run}"
@@ -119,6 +120,16 @@ jobs:
           DYLD_PRINT_LIBRARIES=1 $program --config none --pattern --mute --render-to none --seconds 2 2> loaded.txt
           grep "Framaleon live" loaded.txt
           if grep "$(brew --prefix)" loaded.txt; then exit 1; fi
+      - name: Convert a video with nothing else installed
+        run: |
+          ffmpeg -v error -f lavfi -i testsrc2=size=1280x720:rate=30 -t 2 clip.mp4
+          mkdir bin && ln -s "$PWD/try/Framaleon.app/Contents/Resources/framaleon" bin/framaleon
+          env -i PATH="$PWD/bin:/usr/bin:/bin" HOME="$HOME" DYLD_PRINT_LIBRARIES=1 \
+            framaleon run clip.mp4 -o smooth.mp4 --size 1280x720 2> loaded.txt || { tail -20 loaded.txt; exit 1; }
+          if grep "$(brew --prefix)" loaded.txt; then exit 1; fi
+          ffprobe -v error -show_entries stream=codec_name,r_frame_rate,duration -of csv=p=0 smooth.mp4 | tee smooth.txt
+          grep -q 60000/1001 smooth.txt
+          codesign --verify --deep --strict try/Framaleon.app
           hdiutil detach try
       - name: The report server answers (it refuses an empty report)
         run: build/framaleon-http-test "$FRAMALEON_REPORT_URL/v1/report" "{}" | tee answer.txt && grep -x 400 answer.txt
@@ -136,12 +147,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/build-windows
       - run: python scripts/package.py
-      - name: Try it without the build tools
-        shell: cmd
-        run: |
-          7z x dist\*.zip -otry > nul || exit /b
-          set PATH=%SystemRoot%\System32
-          try\Framaleon\framaleon-live.exe --version
       - name: Install, update and remove it
         shell: pwsh
         run: tests/installer_test.ps1

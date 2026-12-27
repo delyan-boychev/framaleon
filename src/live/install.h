@@ -6,7 +6,7 @@
 
 namespace framaleon::live {
 
-// Whether this copy can be replaced. Not when it runs from a zip, from a disk image or from a build folder, and never on Linux,
+// Whether this copy can be replaced. Not when it runs from a disk image or from a build folder, and never on Linux,
 // where the package manager does it.
 bool canInstall();
 // Starts what replaces the app with the downloaded file. It waits until this app has closed, and starts the new version if
