@@ -161,7 +161,7 @@ jobs:
       - run: brew install cmake ninja pkgconf glslang vulkan-headers vulkan-loader molten-vk sdl3 ffmpeg
       - run: python3 scripts/build.py --jobs 3
       - run: for test in pacing stats device; do build/framaleon-$test-test; done
-      - run: python3 -m unittest --durations 5 tests.test_report_post tests.test_reports
+      - run: python3 -m unittest --durations 5 tests.test_http tests.test_signature tests.test_reports tests.test_updates
 
   windows:
     name: Windows, Visual C++
@@ -178,7 +178,7 @@ jobs:
           for test in pacing stats device clock; do build/framaleon-$test-test.exe; done
           build/framaleon-live.exe --version
       - name: Capture and reports
-        run: python -m unittest --durations 5 tests.test_capture tests.test_report_post
+        run: python -m unittest --durations 5 tests.test_capture tests.test_http tests.test_signature
       - name: The camera and microphone permissions
         run: |
           $store = "HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore"

@@ -1,6 +1,7 @@
 # Privacy
 
-Framaleon works entirely on your computer. It sends nothing unless you allow it.
+Framaleon works entirely on your computer. It uses the internet only if you allow it, for two things: reports, and looking for a
+new version.
 
 On the first start the app asks what you want to share, and every box is empty. You can change your choice at any time
 in the settings (F2), under Reports, and see the exact data there. Everything in the app works the same without it.
@@ -42,7 +43,14 @@ on in the settings.
 
 "Copy report" is separate. It only copies this information as text, and you decide who gets it.
 
-## What it is for
+## Looking for a new version
+
+If you say yes, the app reads a small file with the newest version from our releases at GitHub, when it starts and every two
+hours. It sends nothing about you or your computer. As with every internet connection, GitHub sees your IP address, see
+[GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). You can
+turn this off in the settings, under Reports.
+
+## What the reports are for
 
 To find and fix problems, and to learn which computers Framaleon runs well on. We may publish totals, such as the
 average speed on a graphics card. We do not sell reports or use them for advertising.

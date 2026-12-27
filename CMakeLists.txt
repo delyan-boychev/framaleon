@@ -71,6 +71,7 @@ endforeach()
 add_custom_target(framaleon-shaders DEPENDS ${FRAMALEON_SPIRV})
 
 set(FRAMALEON_REPORT_URL "$ENV{FRAMALEON_REPORT_URL}" CACHE STRING "The server that reports go to (server/). Empty: the app has no reports to send")
+set(FRAMALEON_UPDATE_URL "$ENV{FRAMALEON_UPDATE_URL}" CACHE STRING "The newest release's update.txt. Empty: the app does not look for updates")
 configure_file(src/config.h.in config.h @ONLY)
 
 # Vulkan structs are initialised with sType only; the other members are zero on purpose.
@@ -233,7 +234,7 @@ if(FRAMALEON_LIVE)
         add_executable(framaleon-live src/live/live_app.cpp src/live/engine.cpp src/live/presenter.cpp
                                       src/live/presenter_times.cpp src/live/file_source.cpp src/live/frame_converter.cpp
                                       src/live/media_ptr.cpp src/live/fake_capture.cpp src/live/sound.cpp src/live/report.cpp
-                                      src/live/ui.cpp src/live/ui_settings.cpp src/live/ui_probe.cpp
+                                      src/live/update.cpp src/live/install.cpp src/live/signature.cpp src/live/ui.cpp src/live/ui_settings.cpp src/live/ui_update.cpp src/live/ui_probe.cpp
                                       src/frame_change.cpp src/scene_cut.cpp
                                       src/frame_pipeline.cpp ${FRAMALEON_ENCODER} ${FRAMALEON_FONT_SOURCES}
                                       src/live/app_icon.cpp "${FRAMALEON_ICON}")
@@ -246,14 +247,14 @@ if(FRAMALEON_LIVE)
             target_link_options(framaleon-live PRIVATE /DELAYLOAD:mf.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
         endif()
         if(FRAMALEON_CAPTURE)
-            target_sources(framaleon-live PRIVATE ${FRAMALEON_CAPTURE} src/live/report_post.cpp)
+            target_sources(framaleon-live PRIVATE ${FRAMALEON_CAPTURE} src/live/http.cpp)
         endif()
         if(WIN32)
             target_link_libraries(framaleon-live PRIVATE winhttp advapi32)
         endif()
         if(APPLE)
-            target_sources(framaleon-live PRIVATE src/live/capture_avfoundation.mm src/live/report_post.mm)
-            set_source_files_properties(src/live/capture_avfoundation.mm src/live/report_post.mm PROPERTIES COMPILE_OPTIONS "-std=c++20;-fobjc-arc")
+            target_sources(framaleon-live PRIVATE src/live/capture_avfoundation.mm src/live/http.mm)
+            set_source_files_properties(src/live/capture_avfoundation.mm src/live/http.mm PROPERTIES COMPILE_OPTIONS "-std=c++20;-fobjc-arc")
             # What macOS shows when it asks for the camera and the microphone.
             set(plist "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist")
             target_link_options(framaleon-live PRIVATE "SHELL:-sectcreate __TEXT __info_plist \"${plist}\"")
@@ -267,17 +268,21 @@ if(FRAMALEON_LIVE)
         target_link_libraries(framaleon-live PRIVATE framaleon_gpu framaleon_imgui framaleon_live PkgConfig::FRAMALEON_FFMPEG
                                                      Threads::Threads ${CMAKE_DL_LIBS})
 
-        # Sends one text the way reports are sent.
-        add_executable(framaleon-post-test tests/report_post_test.cpp)
-        target_compile_options(framaleon-post-test PRIVATE ${FRAMALEON_WARNINGS})
-        target_link_libraries(framaleon-post-test PRIVATE framaleon_live ${CMAKE_DL_LIBS})
+        add_executable(framaleon-signature-test tests/signature_test.cpp src/live/signature.cpp)
+        target_compile_options(framaleon-signature-test PRIVATE ${FRAMALEON_WARNINGS})
+        target_link_libraries(framaleon-signature-test PRIVATE framaleon_live)
+
+        # Posts and reads the way the app does.
+        add_executable(framaleon-http-test tests/http_test.cpp)
+        target_compile_options(framaleon-http-test PRIVATE ${FRAMALEON_WARNINGS})
+        target_link_libraries(framaleon-http-test PRIVATE framaleon_live ${CMAKE_DL_LIBS})
         if(APPLE)
-            target_sources(framaleon-post-test PRIVATE src/live/report_post.mm)
-            target_link_libraries(framaleon-post-test PRIVATE "-framework Foundation")
+            target_sources(framaleon-http-test PRIVATE src/live/http.mm)
+            target_link_libraries(framaleon-http-test PRIVATE "-framework Foundation")
         else()
-            target_sources(framaleon-post-test PRIVATE src/live/report_post.cpp)
+            target_sources(framaleon-http-test PRIVATE src/live/http.cpp)
             if(WIN32)
-                target_link_libraries(framaleon-post-test PRIVATE winhttp)
+                target_link_libraries(framaleon-http-test PRIVATE winhttp)
             endif()
         endif()
 
@@ -331,6 +336,9 @@ install(DIRECTORY docs assets DESTINATION . PATTERN "dmg*" EXCLUDE)
 install(DIRECTORY third_party DESTINATION . FILES_MATCHING PATTERN "LICEN[CS]E*" PATTERN "licen[cs]e*")
 if(TARGET framaleon-live)
     install(TARGETS framaleon-live DESTINATION .)
+    if(APPLE)
+        install(PROGRAMS installer/update_macos.sh DESTINATION .)
+    endif()
     if(WIN32)
         install(FILES $<TARGET_FILE:SDL3::SDL3> ${libraries} DESTINATION .)
         file(TO_CMAKE_PATH "${SDL3_DIR}/../LICENSE.txt" sdl_licence)

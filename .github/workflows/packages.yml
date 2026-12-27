@@ -11,6 +11,7 @@ permissions:
 
 env:
   FRAMALEON_REPORT_URL: https://framaleon-reports.dboychev.com   # built into the app; it asks before it sends (PRIVACY.md)
+  FRAMALEON_UPDATE_URL: https://github.com/delyan-boychev/framaleon/releases/latest/download/update.txt   # it asks here, too
 
 jobs:
   notes:
@@ -97,7 +98,7 @@ jobs:
           if grep "$(brew --prefix)" loaded.txt; then exit 1; fi
           hdiutil detach try
       - name: The report server answers (it refuses an empty report)
-        run: build/framaleon-post-test "$FRAMALEON_REPORT_URL/v1/report" "{}" | tee answer.txt && grep -x 400 answer.txt
+        run: build/framaleon-http-test "$FRAMALEON_REPORT_URL/v1/report" "{}" | tee answer.txt && grep -x 400 answer.txt
       - uses: actions/upload-artifact@v7
         with:
           name: macos
@@ -123,7 +124,7 @@ jobs:
         run: tests/installer_test.ps1
       - name: The report server answers (it refuses an empty report)
         shell: bash
-        run: build/framaleon-post-test "$FRAMALEON_REPORT_URL/v1/report" "{}" | tee answer.txt && grep 400 answer.txt
+        run: build/framaleon-http-test "$FRAMALEON_REPORT_URL/v1/report" "{}" | tee answer.txt && grep 400 answer.txt
       - uses: actions/upload-artifact@v7
         with:
           name: windows

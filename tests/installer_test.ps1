@@ -100,8 +100,26 @@ Check 'PATH has it once' (((UserPath) -split ';' -eq $app).Count -eq 1)
 Check 'it starts' ($LASTEXITCODE -eq 0)
 
 New-Item $settings -Force -Value 'overlay.level=2' | Out-Null
+# As if a much older version had been there.
+foreach ($old in 'avcodec-1.dll', 'shaders\old.spv', 'third_party\Old\LICENSE.txt') { New-Item "$app\$old" -Force | Out-Null }
 Check 'an update works' ((Start-Process $setup $quiet -Wait -PassThru).ExitCode -eq 0)
 Check 'an update keeps the settings' ((Get-Content $settings) -eq 'overlay.level=2')
+Check 'nothing old is left' (!(Get-ChildItem $app -Recurse | Where-Object Name -Match '^(avcodec-1\.dll|old.*)$'))
+& "$app\framaleon-live.exe" --version
+Check 'the new version starts' ($LASTEXITCODE -eq 0)
+# The way the app does it: the installer waits until the app has closed, and starts the new version.
+# There is no graphics card here, so the app would close at once: this holds what shows the installer that it runs.
+$open = New-Object Threading.Mutex $false, 'FramaleonLive'
+$fromApp = Start-Process $setup '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/FROMAPP=start' -PassThru
+Remove-Item "$app\VERSION"
+Start-Sleep 20   # longer than an installation takes
+Check 'the installer waits for the app' (!$fromApp.HasExited -and !(Test-Path "$app\VERSION"))
+$open.Dispose()
+Check 'an update from the app works' ($fromApp.WaitForExit(120000) -and $fromApp.ExitCode -eq 0 -and (Test-Path "$app\VERSION"))
+for ($i = 0; $i -lt 50 -and !($new = Get-Process framaleon-live -ErrorAction Ignore); $i++) { Start-Sleep -Milliseconds 100 }
+"started again: $($new.Path)"
+Check 'the installer starts the new version' ($new.Path -eq "$app\framaleon-live.exe")
+$new | Stop-Process -Force
 Check 'PATH still has it once' (((UserPath) -split ';' -eq $app).Count -eq 1)
 Remove $app
 Check 'it is removed' (!(Test-Path "$app\framaleon-live.exe"))

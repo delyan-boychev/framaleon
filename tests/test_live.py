@@ -337,7 +337,7 @@ class PresenterTests(unittest.TestCase):
 
 LAYOUT_SIZES = ("640x360", "720x1280", "1280x720", "1920x1080", "2560x1440", "3440x1440", "3840x2160")
 LAYOUT_SCALES = "1.0,1.5,2.0,3.0,0"   # 0: auto
-LAYOUT_STATES = 23   # LayoutCheck in src/live/live_app.cpp
+LAYOUT_STATES = 33   # LayoutCheck in src/live/live_app.cpp
 
 
 @unittest.skipUnless(LIVE.is_file() and LAVAPIPE.is_file(), "needs framaleon-live and lavapipe")

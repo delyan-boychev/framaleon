@@ -9,8 +9,8 @@ import tempfile
 import time
 import unittest
 
+from tests.test_http import Server
 from tests.test_live import LAVAPIPE, LIVE, clean_env, make_clip
-from tests.test_report_post import Server
 
 ROOT = Path(__file__).resolve().parents[1]
 QUESTION = "2"   # ReportChoice::kQuestion
@@ -156,7 +156,8 @@ class ReportTests(unittest.TestCase):
     def test_a_card_that_stops_for_a_while(self):
         config = YES + "reports.speed=1\n"
         with Server() as server:
-            self.play(server.url, config, script="9 wait\n", after=5, options=("--fake-capture", "unplug=2,back=1"))
+            # Longer than a second: the app looks once a second.
+            self.play(server.url, config, script="9 wait\n", after=5, options=("--fake-capture", "unplug=2,back=1.5"))
             self.assertEqual(len(server.got), 1)
             state, speed = server.got[0][1]["state"], server.got[0][1]["speed"]
         self.assertEqual((state["picture_now"], state["picture_stops"], state["picture_stop_reason"]), ("running", 1, "unplugged"))

@@ -8,6 +8,7 @@
 #include "live/report.h"
 #include "live/run_stats.h"
 #include "live/sound.h"
+#include "live/update.h"
 #include "vk/device_choice.h"
 
 #include <cstdint>
@@ -89,6 +90,7 @@ struct UiActions {
     bool toggleFullscreen = false;
     bool configChanged = false;   // save the config
     bool inputChanged = false;    // Ui::input() changed
+    bool installUpdate = false;   // and start the new version
 };
 
 // Test and demo controls (--layout-check, --demo-script).
@@ -104,6 +106,8 @@ struct UiTest {
     bool askReports = false; // the question about reports
     bool askCrash = false;   // the question after a crash
     bool reportData = false; // with the data shown
+    bool askUpdates = false; // the question about updates
+    bool news = false;       // what is new in the next version
 };
 
 class Ui {
@@ -156,6 +160,12 @@ public:
         // Asked again, the boxes are empty again: an old yes does not count for what is new.
         if (!reporter->choice().open()) reportEdit_ = reporter->choice();
     }
+    // Without an updater that can check, there is no question and no switch.
+    void setUpdater(Updater* updater, bool ask) {
+        updater_ = updater;
+        askUpdates_ = ask;
+    }
+    void setUpdate(const UpdateStatus& update) { update_ = update; }
     // Asks whether to send this report about the last run.
     void askAboutCrash(Report report) { crash_ = std::move(report); }
     void setPacing(const PacingInfo& pacing) { pacing_ = pacing; }
@@ -213,6 +223,16 @@ private:
     void answerReports(const ReportChoice& choice, UiActions& actions);
     bool askingReports() const;
     void drawCrashQuestion(UiActions& actions);
+    // ui_update.cpp
+    void drawUpdate(UiActions& actions);
+    void getUpdate();
+    void drawUpdateSwitch(UiActions& actions);
+    void drawUpdateBadge();
+    bool hasUpdateBadge() const { return update_.step != UpdateStatus::Step::None && !update_.skipped; }
+    void drawNews();
+    void drawUpdateQuestion(UiActions& actions);
+    void answerUpdates(bool check, UiActions& actions);
+    bool askingUpdates() const;
     void answerCrash(bool send, UiActions& actions);
     bool askingCrash() const { return test_.askCrash || crash_.has_value(); }
     bool beginQuestion(const char* title, int answerRows);   // then the text, endQuestionText() and the answers
@@ -237,6 +257,10 @@ private:
     std::shared_ptr<const RunStats::View> statsView_ = std::make_shared<RunStats::View>();
     InputConfig input_;
     SoundStatus sound_;
+    UpdateStatus update_;
+    Updater* updater_ = nullptr;
+    bool askUpdates_ = false;          // ask on the first start
+    bool newsOpen_ = false;
     bool compare_ = false;             // "Hold to compare" is held
     Reporter* reporter_ = nullptr;
     std::function<Report()> makeReport_;

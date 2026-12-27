@@ -3,6 +3,7 @@
 #include "config.h"
 #include "live/app_icon.h"
 #include "live/engine.h"
+#include "live/install.h"
 #include "live/pacing.h"
 #include "live/presenter.h"
 #include "live/report.h"
@@ -637,6 +638,30 @@ private:
     static constexpr int clickWaitFrames = 10;
 };
 
+UpdateStatus exampleUpdate(const std::string& state) {
+    using Step = UpdateStatus::Step;
+    using Way = UpdateStatus::Way;
+    UpdateStatus update;
+    update.version = "1.2.0";
+    update.current = "1.1.0";
+    update.megabytes = 96;
+    update.loaded = 0.42;
+    update.command = "sudo apt install ~/Downloads/framaleon_1.2.0_amd64.deb";
+    update.problem = "There is no internet connection.";
+    update.news = {{"1.2.0", "The capture card's sound starts faster."}, {"1.2.0", "New: a lower delay on 120 Hz screens."},
+                   {"1.1.1", "Fixed: the picture stopped after the console had slept."}};
+    if (state != "update-command" && state != "update-page") update.way = Way::Install;
+    if (state == "update-news" || state == "update-available" || state == "update-badge") update.step = Step::Available;
+    if (state == "update-command" || state == "update-page") {
+        update.step = Step::Available;
+        update.way = state == "update-page" ? Way::Page : Way::Command;
+    }
+    if (state == "update-loading") update.step = Step::Loading;
+    if (state == "update-ready") update.step = Step::Ready;
+    if (state == "update-failed") update.step = Step::Failed;
+    return update;
+}
+
 // --layout-check: draws every overlay level and settings tab at several UI scales and reports anything cut off.
 class LayoutCheck {
 public:
@@ -647,7 +672,10 @@ public:
                                               "settings-Display", "settings-Overlay", "settings-Input", "settings-Reports",
                                               "settings-Picture-end", "settings-Display-end", "settings-Input-end",
                                               "settings-Reports-end", "no-picture", "toast", "quit-confirm",
-                                              "reports", "reports-data", "crash", "crash-data"};
+                                              "reports", "reports-data", "crash", "crash-data",
+                                              "update-question", "update-news", "update-toast", "update-available",
+                                              "update-command", "update-page", "update-loading", "update-ready",
+                                              "update-failed", "update-badge"};
         for (float scale : scales) {
             for (const char* state : kStates) states_.push_back({scale, state});
         }
@@ -722,6 +750,9 @@ private:
         ui.test().askCrash = name.rfind("crash", 0) == 0;
         ui.test().reportData = name == "reports-data" || name == "crash-data";
         ui.test().controls = name == "controls" || name == "pill-controls";
+        ui.test().askUpdates = name == "update-question";
+        ui.test().news = name == "update-news";
+        ui.setUpdate(exampleUpdate(name));
         int level = 1;
         if (name == "compact" || name == "controls" || name == "quit-confirm") level = 2;
         if (name.rfind("detailed", 0) == 0) level = 3;
@@ -730,9 +761,16 @@ private:
             ui.test().tab = name.substr(9, name.find('-', 9) - 9);
             ui.openSettings();
         }
+        if (exampleUpdate(name).step != UpdateStatus::Step::None && name != "update-news" &&
+            name != "update-badge") {
+            level = 2;
+            ui.test().tab = "Picture";
+            ui.openSettings();
+        }
         if (name == "toast") level = 0;
         ui.config().level = level;
         if (name == "toast") ui.showToast();
+        if (name == "update-toast") ui.showMessage("Framaleon 1.2.0 is available. Press F2 to get it.");
     }
 
     std::string folder_;
@@ -781,6 +819,20 @@ std::string reportUrl() {
     const char* const given = std::getenv("FRAMALEON_REPORT_URL");
     if (given && std::string_view(given).rfind("http://127.0.0.1:", 0) == 0) return given;
     return FRAMALEON_REPORT_URL;
+}
+
+// Where the newest release's update.txt is. The environment variables are for tests with a server on this computer.
+std::unique_ptr<Updater> makeUpdater(const std::map<std::string, std::string>& config, const std::string& configPath) {
+    const char* const given = std::getenv("FRAMALEON_UPDATE_URL");
+    const bool test = given && std::string_view(given).rfind("http://127.0.0.1:", 0) == 0;
+    const char* const every = std::getenv("FRAMALEON_UPDATE_EVERY");
+    const char* const key = std::getenv("FRAMALEON_UPDATE_KEY");
+    const char* const downloads = SDL_GetUserFolder(SDL_FOLDER_DOWNLOADS);
+    // Beside the settings.
+    const std::string folder = !configPath.empty() && canInstall() ? configPath + ".update" : "";
+    return std::make_unique<Updater>(test ? given : FRAMALEON_UPDATE_URL, test && key ? key : kUpdateKey, FRAMALEON_VERSION,
+                                     downloads ? downloads : "", folder, config,
+                                     test && every ? std::chrono::milliseconds(std::atoi(every)) : std::chrono::hours(2));
 }
 
 // Names that a message may hold, but a report must not.
@@ -985,7 +1037,9 @@ int runWindowed(const AppOptions& options) {
     UiConfig uiConfig;
     readUiConfig(config, uiConfig);
 
+    showThatItRuns();
     Reporter reporter(reportUrl(), config);
+    const std::unique_ptr<Updater> updater = makeUpdater(config, configPath);
     const std::vector<std::string> secrets = secretNames(options, configPath);
     Report lastRun;   // its problem, or none
     if (reporter.available() && !configPath.empty()) {
@@ -1163,6 +1217,7 @@ int runWindowed(const AppOptions& options) {
             keepState();
         };
         ui.setReports(&reporter, report, !configPath.empty());
+        ui.setUpdater(updater.get(), !configPath.empty());
         const auto problemReport = [&](const std::string& problem) {
             Report made = report();
             std::vector<std::string> hidden = secrets;
@@ -1215,6 +1270,7 @@ int runWindowed(const AppOptions& options) {
             });
         };
         double reportsChecked = started;
+        std::string updateSeen;   // the version already mentioned
         std::string soundProblem;   // the last one shown
         if (!options.pattern) {
             engineOptions.stats = &stats;
@@ -1252,12 +1308,17 @@ int runWindowed(const AppOptions& options) {
             writeInputConfig(ui.input(), config);
             if (engine) writeLiveSettings(engine->settings(), config);
             reporter.write(config);
+            updater->write(config);
             if (!saveConfig(configPath, config)) {
                 std::fprintf(stderr, "Framaleon live: cannot write %s\n", configPath.c_str());
             }
         };
         const auto apply = [&](const UiActions& actions) {
             if (actions.quit) running = false;
+            if (actions.installUpdate && updater->install(true)) {
+                saveSettings();
+                running = false;
+            }
             if (actions.toggleFullscreen) setFullscreen(!fullscreen);
             if (engine && (actions.configChanged || actions.inputChanged)) {
                 const ReportFields settings = reportedSettings(engine->settings(), ui);
@@ -1332,6 +1393,17 @@ int runWindowed(const AppOptions& options) {
             if (engine && engine->finished()) running = false;
             if (const double now = hostSeconds(); engine && now - reportsChecked >= 1) {
                 reportsChecked = now;
+                const UpdateStatus update = updater->status();
+                if (!layout) ui.setUpdate(update);   // it shows examples
+                if (const std::string version = updater->justInstalled(); !version.empty()) {
+                    ui.showMessage("Framaleon is now " + version + ".");
+                    saveSettings();   // forgets the installation
+                }
+                if (update.step != UpdateStatus::Step::None && update.version != updateSeen) {
+                    updateSeen = update.version;
+                    std::fprintf(stderr, "Framaleon %s is available: %s\n", update.version.c_str(), update.link.c_str());
+                    if (!update.skipped) ui.showMessage("Framaleon " + update.version + " is available. F2 shows more.");
+                }
                 if (!lastRun.problem.empty() && !reporter.choice().open()) {
                     if (answeredBefore && reporter.mayAsk()) {
                         ui.askAboutCrash(crashReport());
@@ -1513,6 +1585,10 @@ int runWindowed(const AppOptions& options) {
     }
     SDL_Quit();
     if (status != 1) runMarker.closed();
+    if (updater->atClose() && updater->install(false)) {
+        updater->write(config);
+        saveConfig(configPath, config);
+    }
     reporter.finish(3);
     return status;
 }

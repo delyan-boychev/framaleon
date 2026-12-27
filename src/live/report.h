@@ -47,9 +47,6 @@ std::string cleanModel(const std::string& name);
 std::string systemName();      // "Debian GNU/Linux 13 (trixie)"
 std::string processorName();
 
-// Posts JSON and returns the HTTP status, or 0 without an answer. Takes a few seconds at most.
-int postJson(const std::string& url, const std::string& body);
-
 // Decides what may be sent, and sends it on a thread of its own. Tries again when the server does not answer.
 class Reporter {
 public:
