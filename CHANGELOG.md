@@ -3,7 +3,7 @@
 The versions follow [Semantic Versioning](https://semver.org): the first number changes when settings or command-line
 options stop working as before, the second for new features, the third for fixes.
 
-## 1.0.3 (not released yet)
+## 1.1.0 (not released yet)
 
 ### New
 
@@ -21,6 +21,7 @@ options stop working as before, the second for new features, the third for fixes
   the graphics card's time in parts, and the last thing done before a problem. Because this is new, the app asks again what
   you want to share. [PRIVACY.md](PRIVACY.md) lists everything.
 - Reports measure the speed only while there is a picture.
+- If our server does not answer, the app tries again to send a report. Before, the report was lost.
 
 ### Fixed
 

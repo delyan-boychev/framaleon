@@ -3,6 +3,7 @@
 // tells users what a report holds: keep the two the same.
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -49,7 +50,7 @@ std::string processorName();
 // Posts JSON and returns the HTTP status, or 0 without an answer. Takes a few seconds at most.
 int postJson(const std::string& url, const std::string& body);
 
-// Decides what may be sent, and sends it on a thread of its own.
+// Decides what may be sent, and sends it on a thread of its own. Tries again when the server does not answer.
 class Reporter {
 public:
     // An empty url: this build sends nothing. The settings file's values keep the choice and the codes sent.
@@ -60,7 +61,7 @@ public:
 
     bool available() const { return !url_.empty(); }
     const ReportChoice& choice() const { return choice_; }
-    void choose(const ReportChoice& choice) { choice_ = choice; }
+    void choose(const ReportChoice& choice);
 
     // Each problem goes out once a day, and so does the speed and computer report.
     void sendProblem(const Report& report);
@@ -78,7 +79,7 @@ public:
     size_t sent() const;
     std::string status() const;   // about the last deletion, or ""
 
-    // Waits until everything is sent, but no longer than this.
+    // The app closes: tries once more to send what waits, but no longer than this.
     void finish(double seconds);
 
     // Whether write() has something new for the settings file.
@@ -89,6 +90,8 @@ private:
     struct Job {
         std::string code, body;   // no code: a deletion
         std::vector<std::string> codes;
+        int tries = 0;
+        std::chrono::steady_clock::time_point due{};   // not before
     };
     void sendProblem(const Report& report, ReportChoice choice);
     void send(const Report& report, const ReportChoice& choice, const std::string& key);
@@ -106,7 +109,7 @@ private:
     int64_t day_ = 0;
     std::vector<std::string> today_;         // what was sent or asked on day_
     std::string status_;
-    bool changed_ = false, stopping_ = false, sending_ = false;
+    bool changed_ = false, stopping_ = false, sending_ = false, closing_ = false;
     std::thread thread_;
 };
 

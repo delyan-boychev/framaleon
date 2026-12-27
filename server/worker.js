@@ -4,6 +4,7 @@
 const KEEP_DAYS = 90;
 const MAX_BYTES = 16 * 1024;
 const MAX_CODES = 1000;
+const MAX_A_DAY = 5000;   // of all reports, so that a flood cannot fill the database
 
 // Everything a report may hold. Anything else is left out.
 const FIELDS = {
@@ -73,6 +74,8 @@ async function store(env, { body, bytes }) {
     const version = text(body.version, 20);
     const system = ["Windows", "macOS", "Linux"].includes(body.system) ? body.system : null;
     if (bytes > MAX_BYTES || !isCode(body.code) || !version || !system) return answer(400);
+    const count = await env.DB.prepare("SELECT reports FROM days WHERE day = ?").bind(today()).first();
+    if (count && count.reports >= MAX_A_DAY) return answer(503);
     await env.DB.prepare(
         "INSERT OR IGNORE INTO reports (code, day, version, system, problem, settings, state, speed, computer) " +
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -98,10 +101,16 @@ export default {
         if (!success) return answer(429);
         const given = await read(request);
         if (!given) return answer(400);
-        return path === "/v1/report" ? store(env, given) : remove(env, given);
+        try {
+            return await (path === "/v1/report" ? store(env, given) : remove(env, given));
+        } catch {
+            return answer(503);   // the database did not answer: the app tries again
+        }
     },
 
     async scheduled(_event, env) {
-        await env.DB.prepare("DELETE FROM reports WHERE day < ?").bind(today() - KEEP_DAYS).run();
+        for (const table of ["reports", "days"]) {
+            await env.DB.prepare(`DELETE FROM ${table} WHERE day < ?`).bind(today() - KEEP_DAYS).run();
+        }
     },
 };

@@ -54,7 +54,7 @@ as a processor. The database is in the EU. Cloudflare is an American company and
 EU, under the EU's standard contract terms. As with every internet connection, it sees your IP address. We use the
 address for a moment to stop floods of reports, and do not store it.
 
-Reports are deleted after 90 days. Only the developer can read them. The server program is in the [server](server) folder.
+Reports are deleted after 90 days, and so is our count of how many arrived each day. Only the developer can read them. The server program is in the [server](server) folder.
 
 ## Your rights
 
