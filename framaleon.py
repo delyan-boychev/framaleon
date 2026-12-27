@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless video interpolation, cadence measurement and HDMI playback."""
+"""Converts 30 fps game videos to 60 fps with RIFE. To play live from a capture card, start framaleon-live."""
 
 import argparse
 from collections import Counter, defaultdict

@@ -20,7 +20,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = ("framaleon-live", "framaleon-worker", "framaleon-doctor")
-SUMMARY = "Shows 30 fps console games at 60 fps"
+SUMMARY = "Real-time frame generation for consoles and gameplay videos"
 HOMEPAGE = "https://github.com/delyan-boychev/framaleon"
 
 DESKTOP = f"""[Desktop Entry]
@@ -80,8 +80,8 @@ def debian(build, temp, dist):
         f"Installed-Size: {size}\nDepends: {depends}, python3\nRecommends: ffmpeg, "
         "mesa-vulkan-drivers | vulkan-icd, libcurl4t64 | libcurl3t64-gnutls\n"
         f"Section: video\nPriority: optional\nHomepage: {HOMEPAGE}\nDescription: {SUMMARY}\n"
-        " Takes the picture from a capture card, generates a new frame between every two\n"
-        " frames of the game, and shows the result. Also works on video files.\n")
+        " Takes the picture from a capture card or a video file and generates new frames\n"
+        " between the real ones, so games look smoother. Keeps text and HUD steady.\n")
     for path in (root, *root.rglob("*")):
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() or os.access(path, os.X_OK) else 0o644)

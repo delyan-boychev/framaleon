@@ -1,4 +1,4 @@
-Framaleon shows 30 fps console games at 60 fps. It takes the picture from a capture card and generates a new frame between every two frames of the game. A GTX 1050 Ti from 2016 is enough for 1080p.
+Real-time frame generation for consoles and gameplay videos. Framaleon is an app that makes games look smoother: it takes the picture from a capture card or a video file and generates new frames between the real ones. A GTX 1050 Ti from 2016 is enough for 1080p.
 
 [Watch the video](https://youtu.be/0-h9qRFQSio)
 

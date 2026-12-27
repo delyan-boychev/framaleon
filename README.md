@@ -8,9 +8,22 @@
 [![Vulkan 1.2](https://img.shields.io/badge/Vulkan-1.2-FF805F)](#requirements)
 [![Licence: GPL 3.0 or later](https://img.shields.io/badge/licence-GPL--3.0--or--later-8D80FF)](LICENSE)
 
-Framaleon shows 30 fps console games at 60 fps. It takes the picture from a capture card, generates a new frame between every
-two frames of the game, and shows the result on your computer. It is made for modest hardware: a GTX 1050 Ti from 2016 is enough
-for 1080p. It runs on macOS, and as a preview on Linux and Windows. It also works on video files.
+**Real-time frame generation for consoles and gameplay videos.**
+
+Framaleon is an app that makes games look smoother. It takes the picture from a capture card or a video file and generates new
+frames between the real ones. The game does not have to support it, and nothing is installed on the console.
+
+| | |
+|---|---|
+| **How it works** | RIFE 4.6, a neural network we fine-tuned for games, finds the motion between two frames and generates the one in between. We test it against real 60 fps recordings |
+| **HUD** | A second small network finds text, maps and counters and keeps them from smearing |
+| **Speed** | 20 ms per frame of the game at 1080p on a GTX 1050 Ti from 2016. A 30 fps game leaves 33 ms |
+| **Delay** | 30 to 75 ms, chosen automatically |
+| **Input** | A capture card, or a video file |
+| **Output** | 60 fps, or 120 fps with a fast graphics card and a 120 Hz screen |
+| **Upscaling** | To 1440p and 4K with Lanczos, NVIDIA Image Scaling or, on macOS, MetalFX, and optional sharpening |
+| **Sound** | From the capture card, in sync with the picture |
+| **Runs on** | macOS, and as a preview Windows and Linux, all with Vulkan |
 
 **[Download for macOS, Windows and Linux](https://github.com/delyan-boychev/framaleon/releases/latest)** · [Watch the video](https://youtu.be/0-h9qRFQSio)
 
@@ -20,16 +33,6 @@ for 1080p. It runs on macOS, and as a preview on Linux and Windows. It also work
 with a capture card and processed afterwards on a MacBook Air M4.
 
 ![The settings window over a test picture](docs/settings.png)
-
-## Features
-
-- Frame generation with RIFE 4.6, which we fine-tuned for games
-- HUD protection: our own small neural network finds text, maps and counters and keeps them from smearing
-- Both networks are matched to how the app uses them, and tested against real 60 fps recordings
-- 60 fps output, or 120 fps with a fast graphics card and a 120 Hz screen
-- Upscaling to 1440p and 4K with Lanczos, NVIDIA Image Scaling or MetalFX (macOS), and optional sharpening
-- 30 to 75 ms of delay, chosen automatically
-- Sound from the capture card, in sync with the picture
 
 ## Requirements
 
