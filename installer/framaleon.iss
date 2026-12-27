@@ -75,16 +75,59 @@ Name: "path"; Description: "{cm:Path}"
 [Files]
 Source: "{#Folder}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+; What the older version had and this one may not have any more. The settings are somewhere else.
+[InstallDelete]
+Type: files; Name: "{app}\*.dll"; Check: IsUpdate
+Type: filesandordirs; Name: "{app}\shaders"; Check: IsUpdate
+Type: filesandordirs; Name: "{app}\models"; Check: IsUpdate
+Type: filesandordirs; Name: "{app}\third_party"; Check: IsUpdate
+
 [Icons]
 Name: "{autoprograms}\Framaleon"; Filename: "{app}\framaleon-live.exe"
 Name: "{autodesktop}\Framaleon"; Filename: "{app}\framaleon-live.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\framaleon-live.exe"; Description: "{cm:Start}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\framaleon-live.exe"; Flags: nowait; Check: FromApp('start')
 
 [Code]
 const
   EnvironmentKey = 'Environment';
+
+var
+  Installed: Boolean;
+
+// The app has started this installer (src/live/install.cpp): /FROMAPP=start or /FROMAPP=close.
+function FromApp(Wanted: String): Boolean;
+begin
+  Result := ExpandConstant('{param:FROMAPP}') = Wanted;
+end;
+
+function InitializeSetup: Boolean;
+var
+  Waited: Integer;
+begin
+  Result := True;
+  if ExpandConstant('{param:FROMAPP}') = '' then Exit;
+  while CheckForMutexes('FramaleonLive') and (Waited < 300) do begin   // it is closing
+    Sleep(100);
+    Waited := Waited + 1;
+  end;
+end;
+
+// When it did not work, the old version starts again and says so.
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if FromApp('start') and not Installed then
+    Exec(ExpandConstant('{autopf}\Framaleon\framaleon-live.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
+function IsUpdate: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\framaleon-live.exe'));
+end;
 
 // The user's PATH without our folder. Everything else stays as it is, also an empty entry at the end.
 function PathWithoutUs(Path: String): String;
@@ -125,6 +168,7 @@ end;
 procedure CurStepChanged(Step: TSetupStep);
 begin
   if Step = ssPostInstall then SetPath(WizardIsTaskSelected('path'));
+  if Step = ssDone then Installed := True;
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

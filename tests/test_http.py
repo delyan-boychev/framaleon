@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 
-POST = Path(__file__).resolve().parents[1] / "build" / ("framaleon-post-test.exe" if os.name == "nt" else "framaleon-post-test")
+POST = Path(__file__).resolve().parents[1] / "build" / ("framaleon-http-test.exe" if os.name == "nt" else "framaleon-http-test")
 
 
 class LocalServer(http.server.ThreadingHTTPServer):
@@ -53,7 +53,7 @@ class Server:
         self.http.server_close()
 
 
-@unittest.skipUnless(POST.is_file(), "framaleon-post-test not built")
+@unittest.skipUnless(POST.is_file(), "framaleon-http-test not built")
 class PostTests(unittest.TestCase):
     def post(self, url, body="{}"):
         """Returns the status and how long it took."""

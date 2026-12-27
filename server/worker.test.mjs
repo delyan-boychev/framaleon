@@ -45,6 +45,31 @@ test("keeps known fields only, and nothing about the sender", async () => {
     assert.doesNotMatch(JSON.stringify(row).toLowerCase(), /anna|203\.0|home/);
 });
 
+// Everything that version 1.0.2 sends. People keep old versions for long: never change this, only add newer ones.
+const FROM_1_0_2 = {
+    settings: {
+        frame_generation: true, motion_detail: "a", motion_detail_auto: true, hud_protection: true, hud_strength: 1.5,
+        upscaling: "a", sharpening: 1.5, output_fps: 1.5, rife_precision: "a", delay_auto: true, sync: "a",
+        repeated_frames: "a",
+    },
+    speed: {
+        minutes: 1.5, source: "a", picture: "a", game_fps: 1.5, output_fps: 1.5, gpu_ms: 1.5, gpu_ms_slowest: 1.5,
+        delay_ms: 1.5, delay_setting_ms: 1.5, frames_real: 1.5, frames_generated: 1.5, frames_late: 1.5, stalls: 1.5,
+        refreshes_missed: 1.5,
+    },
+    computer: {
+        system: "a", processor: "a", processor_threads: 1.5, memory_gb: 1.5, graphics_card: "a", driver: "a",
+        graphics_memory_gb: 1.5, screen: "a", refresh_hz: 1.5, capture_card: "a", capture_mode: "a",
+    },
+};
+
+test("keeps every field of the older versions' reports", async () => {
+    assert.equal(await send("/v1/report", { ...REPORT, problem: "it broke", ...FROM_1_0_2 }), 204);
+    const [row] = rows();
+    assert.deepEqual([row.version, row.problem, row.state], ["1.0.2", "it broke", null]);
+    for (const [part, fields] of Object.entries(FROM_1_0_2)) assert.deepEqual(JSON.parse(row[part]), fields);
+});
+
 test("refuses what is not a report", async () => {
     for (const body of ["", "junk", "[]", "null", "{}", { ...REPORT, code: "short" }, { ...REPORT, system: "Amiga" },
                         { ...REPORT, version: 5 }, { ...REPORT, extra: "x".repeat(17000) }, "x".repeat(200000)]) {

@@ -435,6 +435,8 @@ bool Ui::handleEvent(const SDL_Event& event, Engine* engine, UiActions& actions)
         if (confirmQuit_) confirmQuit_ = false;
         else if (askingReports()) answerReports(ReportChoice{}, actions);
         else if (askingCrash()) answerCrash(false, actions);
+        else if (askingUpdates()) answerUpdates(false, actions);
+        else if (newsOpen_) newsOpen_ = false;
         else settingsOpen_ = false;
         return true;
     }
@@ -677,12 +679,13 @@ void Ui::drawPill(Engine* engine, bool asBar) {
     piece(sans_, u32(rife), "\xE2\x97\x8F");
     ImGui::SetItemTooltip("Frame generation: green on, grey off, amber when frames came late or it is rebuilding.");
     piece(sans_, text, "HUD");
-    piece(sans_, u32(hud), "\xE2\x97\x8F", !engine_.paused);
+    piece(sans_, u32(hud), "\xE2\x97\x8F", !engine_.paused && !hasUpdateBadge());
     ImGui::SetItemTooltip("HUD protection: green on, grey off (it needs RIFE), amber while rebuilding.");
     if (engine_.paused) {
         piece(sans_, dim, separator);
-        piece(sans_, u32(kAmber), "paused", true);
+        piece(sans_, u32(kAmber), "paused", !hasUpdateBadge());
     }
+    if (hasUpdateBadge()) drawUpdateBadge();
 }
 
 void Ui::frameTimeGraph(const std::vector<PresentSample>& samples, double seconds, float width, float height) {
@@ -1084,13 +1087,16 @@ UiActions Ui::draw(const VkContext& context, const Presenter& presenter, Engine*
     if (confirmQuit_) drawQuitConfirm(actions);
     else if (askingReports()) drawReportQuestion(actions);
     else if (askingCrash()) drawCrashQuestion(actions);
+    else if (askingUpdates()) drawUpdateQuestion(actions);
+    else if (newsOpen_ || test_.news) drawNews();
     compare_ = false;
-    if (settingsOpen_ && !askingReports() && !askingCrash()) {
+    if (settingsOpen_ && !askingReports() && !askingCrash() && !askingUpdates() && !newsOpen_) {
         const UiActions settings = drawSettings(engine, fullscreen);
         actions.quit |= settings.quit;
         actions.toggleFullscreen |= settings.toggleFullscreen;
         actions.configChanged |= settings.configChanged;
         actions.inputChanged |= settings.inputChanged;
+        actions.installUpdate |= settings.installUpdate;
     }
     if (engine) engine->setCompare(compare_);
 

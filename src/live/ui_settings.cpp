@@ -676,6 +676,7 @@ void Ui::drawReportsTab(UiActions& actions) {
         reportCopiedAt_ = hostSeconds();
     }
     if (hostSeconds() - reportCopiedAt_ < 3) note(kGreen, "Copied");
+    drawUpdateSwitch(actions);
 }
 
 // A window in the middle, whose text scrolls on a small screen: the answers below it stay in sight.
@@ -806,6 +807,7 @@ UiActions Ui::drawSettings(Engine* engine, bool fullscreen) {
         ImGui::End();
         return actions;
     }
+    drawUpdate(actions);
     const float width = ImGui::GetContentRegionAvail().x;
     // On a very small screen the explanations make way for the settings.
     float help = helpHeight(width);

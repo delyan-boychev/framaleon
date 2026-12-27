@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "live/http.h"
 #include "live/report.h"
 
 #include "config.h"
