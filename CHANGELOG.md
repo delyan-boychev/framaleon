@@ -21,7 +21,8 @@ options stop working as before, the second for new features, the third for fixes
   the graphics card's time in parts, and the last thing done before a problem. Because this is new, the app asks again what
   you want to share. [PRIVACY.md](PRIVACY.md) lists everything.
 - Reports measure the speed only while there is a picture.
-- If our server does not answer, the app tries again to send a report. Before, the report was lost.
+- If our server does not answer, the app sends the report again after 5 seconds, 1 minute and 10 minutes, and once more when
+  you close it. Before, the report was lost.
 
 ### Fixed
 
