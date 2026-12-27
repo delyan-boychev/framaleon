@@ -3,7 +3,7 @@
 The versions follow [Semantic Versioning](https://semver.org): the first number changes when settings or command-line
 options stop working as before, the second for new features, the third for fixes.
 
-## 1.1.0 (not released yet)
+## 1.1.0 (2026-12-27)
 
 ### New
 
@@ -15,7 +15,9 @@ options stop working as before, the second for new features, the third for fixes
 - On Windows and macOS, one click downloads and installs the new version. The app checks that it comes from us, and your settings
   stay as they are.
 - An installer for Windows. It needs no administrator, adds Framaleon to the Start menu, and to `PATH` if you want, keeps your
-  settings when you install a newer version, and can be removed in the Windows settings. The zip file stays.
+  settings when you install a newer version, and can be removed in the Windows settings. It takes the place of the zip file.
+- The `framaleon` command for video files is in the downloads for macOS and Windows, with everything it needs. You no longer have
+  to install Python or FFmpeg.
 
 ### Better
 
@@ -27,6 +29,7 @@ options stop working as before, the second for new features, the third for fixes
   the graphics card's time in parts, and the last thing done before a problem. Because this is new, the app asks again what
   you want to share. [PRIVACY.md](PRIVACY.md) lists everything.
 - Reports measure the speed only while there is a picture.
+- Converting video files works without an NVIDIA graphics card, with no extra option.
 - If our server does not answer, the app sends the report again after 5 seconds, 1 minute and 10 minutes, and once more when
   you close it. Before, the report was lost.
 

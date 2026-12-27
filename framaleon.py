@@ -280,6 +280,12 @@ def probe_direct_nvenc(worker):
     return interop, codecs, error
 
 
+def choose_encoder(args):
+    """--encoder auto: NVIDIA's H.264 encoder where it works, else libx264 on the CPU."""
+    works = args.gpu_encode or try_encoder("h264_nvenc", None)[0]
+    return "h264_nvenc" if works else "libx264"
+
+
 def resolve_paths(args, plan):
     """Turns on GPU decoding, NV12 transfer and direct NVENC where this machine and run support them.
 
@@ -293,25 +299,28 @@ def resolve_paths(args, plan):
         reasons = []
         if args.input_nv12 is False:
             reasons.append("--input-rgba")
-        if args.encoder not in DIRECT_STREAMS:
-            reasons.append(f"{args.encoder} is not an NVENC encoder")
+        wanted = "h264_nvenc" if args.encoder == "auto" else args.encoder
+        if wanted not in DIRECT_STREAMS:
+            reasons.append(f"{wanted} is not an NVENC encoder")
         if args.fps not in (Fraction(60), Fraction(60000, 1001)):
             reasons.append("direct NVENC needs --fps 60 or 60000/1001")
         if not reasons:
             interop, codecs, error = probe_direct_nvenc(args.worker)
-            caps = codecs.get(args.encoder)
+            caps = codecs.get(wanted)
             if error:
                 reasons.append(error)
             elif not interop:
                 reasons.append("the Vulkan device cannot share memory with CUDA")
             elif caps is None:
-                reasons.append(f"this GPU's NVENC has no {args.encoder.removesuffix('_nvenc').upper()}")
+                reasons.append(f"this GPU's NVENC has no {wanted.removesuffix('_nvenc').upper()}")
             elif plan.output[0] > caps[0] or plan.output[1] > caps[1]:
                 reasons.append(f"NVENC encodes up to {caps[0]}x{caps[1]}")
             elif args.rate_control not in caps[2]:
                 reasons.append(f"NVENC has no {args.rate_control} rate control")
         args.gpu_encode = not reasons
         notes["encode"] = "; ".join(reasons)
+    if not replay and args.encoder == "auto":
+        args.encoder = choose_encoder(args)
     if args.input_nv12 is None:
         args.input_nv12 = True
     if args.gpu_encode:
@@ -412,7 +421,7 @@ def resolve_plan(args):
         if args.qp is not None:
             raise RuntimeError("--qp applies to --rate-control constqp")
     if args.gpu_encode:
-        if args.encoder not in DIRECT_STREAMS:
+        if args.encoder != "auto" and args.encoder not in DIRECT_STREAMS:
             raise RuntimeError("--gpu-encode needs an NVENC encoder: h264_nvenc, hevc_nvenc or av1_nvenc")
         if args.fps not in (Fraction(60), Fraction(60000, 1001)):
             raise RuntimeError("--gpu-encode needs --fps 60 or 60000/1001")
@@ -833,8 +842,9 @@ def output_options(parser):
     parser.add_argument("--nis-strength", type=number(0, 1), help="NIS edge enhancement strength (default: 0.35)")
     parser.add_argument("--method", choices=("rife", "repeat"), default="rife",
                         help="rife: RIFE 4.6 frame generation (motion at --motion-detail); repeat: hold real frames")
-    parser.add_argument("--encoder", choices=("h264_nvenc", "hevc_nvenc", "av1_nvenc", "libx264"),
-                        default="h264_nvenc", help="(default: h264_nvenc; framaleon.py doctor lists what works)")
+    parser.add_argument("--encoder", choices=("auto", "h264_nvenc", "hevc_nvenc", "av1_nvenc", "libx264"),
+                        default="auto", help="(default: auto, h264_nvenc on NVIDIA cards, else libx264 on the CPU; doctor "
+                                             "lists what works)")
     parser.add_argument("--gpu-encode", action=argparse.BooleanOptionalAction, default=None,
                         help="encode NV12 directly from shared GPU surfaces with NVENC, at the output size, with no "
                              "encoder pipe (default: on when the GPU, the encoder and --fps allow it; doctor shows "
@@ -940,10 +950,10 @@ def build_parser():
 
 
 def program(name):
-    """One of our programs: where it is built, or next to this file in a ready-made folder."""
+    """One of our programs: next to this file in a ready-made folder, in the Mac app, or where it is built."""
     name += ".exe" if os.name == "nt" else ""
     built = ROOT / "build" / name
-    return ROOT / name if (ROOT / name).is_file() else built
+    return next((file for file in (ROOT / name, ROOT.parent / "MacOS" / name) if file.is_file()), built)
 
 
 def main():
@@ -953,7 +963,13 @@ def main():
     args = parser.parse_args()
     if getattr(args, "gpu", None):
         os.environ["FRAMALEON_GPU"] = args.gpu   # for every program started from here
+    if program("ffmpeg").is_file():   # the downloads for Windows and macOS bring it along
+        os.environ["PATH"] = str(program("ffmpeg").parent) + os.pathsep + os.environ.get("PATH", "")
     try:
+        if args.command in ("run", "replay", "doctor") and not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+            raise RuntimeError("FFmpeg is missing. Install it with " + {
+                "darwin": "Homebrew: brew install ffmpeg", "win32": "winget install Gyan.FFmpeg, then open a new terminal",
+            }.get(sys.platform, "your package manager, on Debian: sudo apt install ffmpeg"))
         args.action(args)
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Framaleon: {error}\n")

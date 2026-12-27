@@ -48,5 +48,7 @@ The ready-made downloads for Windows and macOS contain these libraries, unchange
 - Windows: [FFmpeg](https://github.com/BtbN/FFmpeg-Builds) as built by BtbN, and [SDL](https://github.com/libsdl-org/SDL)
 - macOS: [Homebrew](https://github.com/Homebrew/homebrew-core)'s FFmpeg with the libraries it uses, SDL, the Vulkan loader and
   MoltenVK. Each formula names its source.
+- Both: Python (PSF-2.0) with the libraries it uses, as built by
+  [python-build-standalone](https://github.com/astral-sh/python-build-standalone), without the parts Framaleon does not need
 
 Whoever passes such a download on also has to offer the source of these libraries.

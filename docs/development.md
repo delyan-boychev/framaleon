@@ -20,7 +20,8 @@ The live app's tests run on the software driver. `FRAMALEON_TEST_GPU=1` runs the
 the ones that need real time.
 
 GitHub runs the tests on every push, and `scripts/check_repo.py`, which checks the files themselves: every file that is not
-text has to be listed there, and the test pictures have to be the ones that `tests/make_scene.py` draws.
+text has to be listed there, and the test pictures have to be the ones that `tests/make_scene.py` draws. A pull request that
+changes only `.md` files gets a short run: the build on Debian and the tests that read these files.
 
 `python3 scripts/lint.py` finds unused includes and imports, wrong order and bad practices in the C++ and Python code. It needs
 clang-tidy, [ruff](https://docs.astral.sh/ruff/) and a finished build. `--fix` repairs the order.

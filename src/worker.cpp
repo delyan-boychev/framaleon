@@ -388,6 +388,7 @@ void runCommand(int argc, char** argv) {
 } // namespace
 
 int main(int argc, char** argv) {
+    useOwnVulkanDriver();
     useBinaryPipes();
     writeMessagesAtOnce();
     try {

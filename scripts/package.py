@@ -5,10 +5,11 @@
     Linux    dist/framaleon_VERSION_ARCH.deb        needs dpkg-dev
     macOS    dist/Framaleon-VERSION-macos-ARCH.dmg  needs Homebrew's dylibbundler and molten-vk, and dmgbuild
     Windows  dist/Framaleon-VERSION-windows-x64-setup.exe  needs Inno Setup 6.7
-             dist/Framaleon-VERSION-windows-x64.zip        the same without an installer
 """
 
 import argparse
+import hashlib
+import io
 import os
 from pathlib import Path
 import platform
@@ -17,12 +18,25 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = ("framaleon-live", "framaleon-worker", "framaleon-doctor")
 SUMMARY = "Real-time frame generation for consoles and gameplay videos"
 HOMEPAGE = "https://github.com/delyan-boychev/framaleon"
+
+# For framaleon.py on Windows and macOS, so nobody has to install it: https://github.com/astral-sh/python-build-standalone
+PYTHON = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11+20261215-"
+PYTHON_BUILDS = {
+    "Darwin": ("aarch64-apple-darwin", "31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c"),
+    "Windows": ("x86_64-pc-windows-msvc", "2f672c11688b2da2978d8cdad544ae6b8260e015a913f0890b57855da0d7a69d"),
+}
+# What a program without windows, tests, databases and packages of its own does not need. python itself has libpython inside.
+PYTHON_EXTRAS = re.compile(r"python/(include|libs|share|tcl|Scripts|lib/(lib|tcl|tk|itcl|thread|pkgconfig)[^/]*)(/|$)|"
+                           r"/(test|idlelib|tkinter|sqlite3|pydoc_data|turtledemo|turtle\.py|ensurepip|site-packages|config-[^/]*)(/|$)|"
+                           r"/(_tkinter|_test|_sqlite|sqlite|tcl|tk)[^/]*\.(pyd|so|dll)$|python/bin/(?!python3\.\d+$)")
 
 DESKTOP = f"""[Desktop Entry]
 Type=Application
@@ -45,6 +59,18 @@ def install(build, folder):
     if not list(folder.glob("framaleon-live*")):
         sys.exit("The live app was not built: SDL 3 or FFmpeg's development files are missing")
     return (folder / "VERSION").read_text().strip()
+
+
+def add_python(folder):
+    """A small Python in folder/python."""
+    system, checksum = PYTHON_BUILDS[platform.system()]
+    with urllib.request.urlopen(f"{PYTHON}{system}-install_only_stripped.tar.gz", timeout=120) as answer:
+        archive = answer.read()
+    if hashlib.sha256(archive).hexdigest() != checksum:
+        sys.exit("This is not the Python we expect")
+    with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+        wanted = [file for file in files if not PYTHON_EXTRAS.search(file.name)]
+        files.extractall(folder, wanted, filter="data")
 
 
 def debian(build, temp, dist):
@@ -98,10 +124,22 @@ def macos(build, temp, dist):
     program = contents / "MacOS/framaleon-live"
     program.parent.mkdir()
     (resources / "framaleon-live").rename(program)
-    for name in (*PROGRAMS[1:], "framaleon.py"):   # for video files: from the source
-        (resources / name).unlink()
-
     prefix = Path(run("brew", "--prefix", stdout=subprocess.PIPE).stdout.strip())
+
+    # For video files: framaleon.py and what it starts.
+    tools = [program.with_name(name) for name in (*PROGRAMS[1:], "ffmpeg", "ffprobe")]
+    for tool in tools:
+        if tool.name in PROGRAMS:
+            (resources / tool.name).rename(tool)
+        else:
+            shutil.copy(prefix / "opt/ffmpeg/bin" / tool.name, tool)
+            tool.chmod(0o755)
+    add_python(resources)
+    command = resources / "framaleon"
+    command.write_text('#!/bin/sh\nhere=$(dirname "$(readlink -f "$0")")\n'
+                       'exec "$here"/python/bin/python3.* -BI "$here/framaleon.py" "$@"\n')
+    command.chmod(0o755)
+
     frameworks = contents / "Frameworks"
     frameworks.mkdir()
     molten = frameworks / "libMoltenVK.dylib"
@@ -113,7 +151,8 @@ def macos(build, temp, dist):
     icd.parent.mkdir(parents=True)
     source = next(prefix.glob("opt/molten-vk/**/MoltenVK_icd.json")).read_text()
     icd.write_text(re.sub(r'("library_path"\s*:\s*)"[^"]*"', r'\1"../../../Frameworks/libMoltenVK.dylib"', source))
-    run("dylibbundler", "--overwrite-files", "--bundle-deps", "--fix-file", program, "--fix-file", molten,
+    run("dylibbundler", "--overwrite-files", "--bundle-deps",
+        *(part for file in (program, *tools, molten) for part in ("--fix-file", file)),
         "--dest-dir", frameworks, "--install-path", "@executable_path/../Frameworks/",
         "--search-path", prefix / "lib", stdin=subprocess.DEVNULL)
 
@@ -144,7 +183,7 @@ def macos(build, temp, dist):
     with (contents / "Info.plist").open("wb") as file:
         plistlib.dump(info, file)
 
-    for file in (program, *frameworks.iterdir()):
+    for file in (program, *tools, *frameworks.iterdir()):
         linked = run("otool", "-L", file, stdout=subprocess.PIPE).stdout.splitlines()[1:]
         outside = [line.strip() for line in linked if not re.match(r"\s*(@executable_path|/usr/lib|/System)", line)]
         if outside:
@@ -167,10 +206,11 @@ def macos(build, temp, dist):
 def windows(build, temp, dist):
     folder = temp / "Framaleon"
     version = install(build, folder)
-    name = dist / f"Framaleon-{version}-windows-x64"
+    add_python(folder)
+    (folder / "framaleon.cmd").write_text('@"%~dp0python\\python.exe" -BI "%~dp0framaleon.py" %*\n')
     inno = shutil.which("iscc") or Path(os.environ["PROGRAMFILES(X86)"]) / "Inno Setup 6/ISCC.exe"
     run(inno, "/Q", f"/DVersion={version}", f"/DFolder={folder}", f"/O{dist}", ROOT / "installer/framaleon.iss")
-    return Path(f"{name}-setup.exe"), Path(shutil.make_archive(str(name), "zip", temp, folder.name))
+    return (dist / f"Framaleon-{version}-windows-x64-setup.exe",)
 
 
 def main():

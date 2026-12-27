@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Framaleon VERSION 1.0.2 LANGUAGES C CXX)
+project(Framaleon VERSION 1.1.0 LANGUAGES C CXX)
 set(FRAMALEON_VERSION "${PROJECT_VERSION}")   # with "-dev" between releases
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)   # for scripts/lint.py
@@ -341,6 +341,7 @@ if(TARGET framaleon-live)
     endif()
     if(WIN32)
         install(FILES $<TARGET_FILE:SDL3::SDL3> ${libraries} DESTINATION .)
+        install(PROGRAMS "${FFMPEG_DIR}/bin/ffmpeg.exe" "${FFMPEG_DIR}/bin/ffprobe.exe" DESTINATION .)   # for framaleon.py
         file(TO_CMAKE_PATH "${SDL3_DIR}/../LICENSE.txt" sdl_licence)
         install(FILES "${sdl_licence}" DESTINATION third_party/SDL3)
         install(FILES "${FFMPEG_DIR}/LICENSE.txt" DESTINATION third_party/FFmpeg)

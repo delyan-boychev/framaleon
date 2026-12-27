@@ -31,12 +31,15 @@ jobs:
     runs-on: ubuntu-latest
     container: debian:13
     timeout-minutes: 10
+    outputs:
+      text: ${{ steps.check.outputs.text }}
     steps:
       - run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3-numpy
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Check
+        id: check
         env:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -44,10 +47,17 @@ jobs:
           git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=HEAD~1
           git cat-file -e "$BEFORE^{commit}" 2>/dev/null && COMMITS=$BEFORE..HEAD || COMMITS=HEAD   # the first commit
           python3 scripts/check_repo.py --commits "$COMMITS"
+          # A pull request that changes only text needs no Mac, no Windows and none of the long tests. GitHub counts a
+          # skipped job as passed. main always runs everything.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only --no-renames "$BEFORE" HEAD > /tmp/changed
+            if [ -s /tmp/changed ] && ! grep -qv '\.md$' /tmp/changed; then echo text=true | tee -a "$GITHUB_OUTPUT"; fi
+          fi
 
   linters:
     name: Linters
-    if: ${{ !inputs.windows }}
+    needs: repository
+    if: ${{ !cancelled() && !inputs.windows && needs.repository.outputs.text != 'true' }}
     runs-on: ubuntu-latest
     container: debian:13
     timeout-minutes: 30
@@ -78,7 +88,8 @@ jobs:
 
   linux:
     name: Debian 13, ${{ matrix.cxx }}
-    if: ${{ !inputs.windows }}
+    needs: repository
+    if: ${{ !cancelled() && !inputs.windows }}
     runs-on: ubuntu-latest
     container: debian:13
     timeout-minutes: 45
@@ -94,6 +105,7 @@ jobs:
       CXX: ${{ matrix.cxx }}
       CFLAGS: -Werror
       CXXFLAGS: -Werror
+      TEXT: ${{ needs.repository.outputs.text }}
     steps:
       - run: |
           echo 'APT::Get::Assume-Yes "true";' > /etc/apt/apt.conf.d/90yes
@@ -108,12 +120,19 @@ jobs:
           test -x build/framaleon-live
       - name: Install what the tests need
         run: apt-get install mesa-vulkan-drivers python3-numpy python3-pil vulkan-validationlayers xauth xvfb
+      - name: Tests of the texts
+        if: env.TEXT == 'true'
+        run: >
+          python3 -m unittest tests.test_portability tests.test_release
+          tests.test_reports.ReportTests.test_every_field_is_in_the_privacy_text_and_known_to_the_server
       - name: Unit tests
+        if: env.TEXT != 'true'
         run: for test in pacing stats device; do build/framaleon-$test-test; done
       - name: Tests on the software driver
+        if: env.TEXT != 'true'
         run: python3 -m unittest --durations 10 $(${{ matrix.tests }})
       - name: Vulkan validation
-        if: matrix.cc == 'gcc'
+        if: matrix.cc == 'gcc' && env.TEXT != 'true'
         run: |
           mkdir validation
           FRAMALEON_VK_VALIDATION=$PWD/validation/log python3 -m unittest tests.test_hud tests.test_rife.SynthesisOptionTests
@@ -123,7 +142,8 @@ jobs:
 
   sanitizers:
     name: Memory errors, leaks and undefined behaviour
-    if: ${{ !inputs.windows }}
+    needs: repository
+    if: ${{ !cancelled() && !inputs.windows && needs.repository.outputs.text != 'true' }}
     runs-on: ubuntu-latest
     container: debian:13
     timeout-minutes: 30
@@ -152,8 +172,11 @@ jobs:
 
   macos:
     name: macOS
+    needs: repository
     # GitHub's Macs and Windows machines are free for public repositories.
-    if: ${{ inputs.macos || (!github.event.repository.private && !inputs.windows) }}
+    if: >-
+      ${{ !cancelled() && needs.repository.outputs.text != 'true' &&
+      (inputs.macos || (!github.event.repository.private && !inputs.windows)) }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -165,7 +188,8 @@ jobs:
 
   windows:
     name: Windows, Visual C++
-    if: ${{ inputs.windows || !github.event.repository.private }}
+    needs: repository
+    if: ${{ !cancelled() && needs.repository.outputs.text != 'true' && (inputs.windows || !github.event.repository.private) }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:

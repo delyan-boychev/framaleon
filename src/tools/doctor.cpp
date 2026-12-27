@@ -361,4 +361,7 @@ int run() {
 }
 } // namespace
 
-int main() { return run(); }
+int main() {
+    framaleon::useOwnVulkanDriver();
+    return run();
+}

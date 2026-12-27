@@ -98,6 +98,11 @@ Check 'it is in the Start menu' (Test-Path "$env:APPDATA\Microsoft\Windows\Start
 Check 'PATH has it once' (((UserPath) -split ';' -eq $app).Count -eq 1)
 & "$app\framaleon-live.exe" --version
 Check 'it starts' ($LASTEXITCODE -eq 0)
+foreach ($command in 'framaleon-live.exe" --version', 'framaleon.cmd" --version', 'ffmpeg.exe" -version', 'ffprobe.exe" -version') {
+  $answer = & cmd /c "set PATH=%SystemRoot%\System32&& `"$app\$command"
+  $answer | Select-Object -First 1
+  Check "nothing else is needed for $($command.Split('.')[0])" ($LASTEXITCODE -eq 0)
+}
 
 New-Item $settings -Force -Value 'overlay.level=2' | Out-Null
 # As if a much older version had been there.

@@ -59,7 +59,6 @@ Get the file for your system from the [releases page](https://github.com/delyan-
 |---|---|---|
 | macOS on Apple silicon, made for 15 and newer, tested on 27 | `Framaleon-...-macos-arm64.dmg` | Open it, drag Framaleon to Applications and start it there |
 | Windows 11 | `Framaleon-...-windows-x64-setup.exe` | Open it, click Install, then start Framaleon from the Start menu |
-| Windows 11, without installing | `Framaleon-...-windows-x64.zip` | Unpack it and start `framaleon-live.exe` |
 | Debian 13 | `framaleon_..._amd64.deb` | `sudo apt install ./framaleon_*_amd64.deb`, then start Framaleon from the menu or with `framaleon-live` |
 
 - **macOS** stops the first start, because the app is not signed with a paid Apple account. Open System Settings, Privacy &
@@ -70,18 +69,24 @@ Get the file for your system from the [releases page](https://github.com/delyan-
   On Windows N, install the Media Feature Pack. Windows 10 should work too, but we have not tested it.
 - **Linux:** you may need to join the `video` group to use the capture card: `sudo usermod -aG video $USER`, then log in again.
 
-What else you need:
-
-| System | To play live | To convert video files |
-|---|---|---|
-| macOS | nothing, everything is in the app | build from source |
-| Windows | nothing but your graphics driver | Python 3.12 or newer, and [FFmpeg](https://ffmpeg.org/download.html#build-windows) in your `PATH` |
-| Debian 13 | your graphics driver; `apt` installs the rest | nothing more, `apt` installs Python and FFmpeg too |
+You need nothing else but your graphics driver: the downloads for macOS and Windows bring everything along, and on Debian `apt`
+installs the rest.
 
 Framaleon runs entirely on your computer and does not need the internet. It asks on the first start whether it may
 
-- look for a new version, when it starts and every two hours. It only tells you about it and never installs one by itself.
+- look for a new version, when it starts and every two hours. It never installs one by itself.
 - send reports about problems, speed and your computer, if you want to help. [PRIVACY.md](PRIVACY.md) lists everything.
+
+### Updates
+
+From version 1.1.0, Framaleon has in-app updates: it tells you about a new version, and you decide when to install it.
+
+- **macOS and Windows:** press F2, click Update, then "Restart now". macOS may ask for the camera and the microphone again.
+- **Debian:** click Download, then run the command that the app shows.
+
+If you have 1.0.2 or older, get the new version once from the
+[releases page](https://github.com/delyan-boychev/framaleon/releases/latest). Your settings stay as they are. On Windows, you can then
+delete the old folder from the zip file.
 
 ### Build from source
 
@@ -147,8 +152,8 @@ Turn off HDCP in the console's settings if it has that option, then open Framale
 build/framaleon-live
 ```
 
-With a ready-made download, leave out `build/` in the commands on this page. On Linux, `framaleon` is short for
-`python3 framaleon.py`.
+With a ready-made download, leave out `build/` in the commands on this page. On macOS, the app is
+`/Applications/Framaleon.app/Contents/MacOS/framaleon-live` in the terminal.
 
 It opens the first capture card it finds. You can pick another one in the settings. To try it without a card, play a video as
 if it came from one: `build/framaleon-live --input video.mp4 --loop`
@@ -177,12 +182,34 @@ The defaults work well for most setups. All settings are explained in the app an
 
 ### Video files
 
+The `framaleon` command makes a 30 fps video smoother, in a terminal:
+
+| System | Before the first time |
+|---|---|
+| macOS | `sudo mkdir -p /usr/local/bin && sudo ln -sf /Applications/Framaleon.app/Contents/Resources/framaleon /usr/local/bin/` |
+| Windows | nothing, if you left "Let me start Framaleon from a terminal" ticked in the installer |
+| Debian | nothing |
+| Built from source | install FFmpeg, and type `python3 framaleon.py` instead of `framaleon` |
+
 ```sh
-python3 framaleon.py run video.mp4 -o smooth.mp4 --seconds 60
+framaleon run video.mp4 -o smooth.mp4 --seconds 60
 ```
 
-This converts the first 60 seconds (20 without `--seconds`) to 1080p at 59.94 fps, without sound. See
-`python3 framaleon.py run --help` for the options.
+This converts the first 60 seconds (20 without `--seconds`) to 1080p at 59.94 fps. More examples:
+
+| | |
+|---|---|
+| The whole video | `framaleon run video.mp4 -o smooth.mp4 --seconds 9999` |
+| 30 seconds, from 1:30 | `framaleon run video.mp4 -o smooth.mp4 --start 90 --seconds 30` |
+| Upscaled to 1440p | `framaleon run video.mp4 -o smooth.mp4 --process-size 1920x1080 --size 2560x1440` |
+| Faster, for a slow graphics card | `framaleon run video.mp4 -o smooth.mp4 --motion-detail low` |
+| All options | `framaleon run --help` |
+
+The new video has no sound. With [FFmpeg](https://ffmpeg.org/download.html) you can add the original's to a whole converted video:
+
+```sh
+ffmpeg -i smooth.mp4 -i video.mp4 -map 0:v -map 1:a -c copy smooth-with-sound.mp4
+```
 
 ## Comparison
 
@@ -239,7 +266,7 @@ More numbers are in [docs/performance.md](docs/performance.md).
 Start with
 
 ```sh
-python3 framaleon.py doctor
+framaleon doctor
 ```
 
 It lists your graphics cards, marks the one Framaleon uses, and shows what each supports and which encoders work.

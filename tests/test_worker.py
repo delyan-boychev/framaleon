@@ -456,16 +456,17 @@ class PathTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
-    def resolve(self, *options, decode=(True, ""), direct=(True, H264, None)):
+    def resolve(self, *options, decode=(True, ""), direct=(True, H264, None), nvidia=True):
         calls = []
-        saved = self.cli.probe_cuda_decode, self.cli.probe_direct_nvenc
+        saved = self.cli.probe_cuda_decode, self.cli.probe_direct_nvenc, self.cli.try_encoder
+        self.cli.try_encoder = lambda name, node: (nvidia, "")
         self.cli.probe_cuda_decode = lambda path, start=0: calls.append("decode") or decode
         self.cli.probe_direct_nvenc = lambda worker: calls.append("direct") or direct
         try:
             args = self.cli.build_parser().parse_args(["run", str(self.source), "-o", "out.mp4", *options])
             plan = self.cli.resolve_paths(args, self.cli.resolve_plan(args))
         finally:
-            self.cli.probe_cuda_decode, self.cli.probe_direct_nvenc = saved
+            self.cli.probe_cuda_decode, self.cli.probe_direct_nvenc, self.cli.try_encoder = saved
         return args, plan, calls
 
     def test_all_on_when_supported(self):
@@ -499,6 +500,15 @@ class PathTests(unittest.TestCase):
         self.assertFalse(args.hwdecode)
         self.assertIn("Decoding:    CPU (FFmpeg) (auto: the GPU cannot decode this file", self.cli.describe_plan(plan, args))
 
+    def test_the_encoder_works_on_every_computer(self):
+        none = (False, {}, "no CUDA driver")
+        self.assertEqual(self.resolve()[0].encoder, "h264_nvenc")
+        self.assertEqual(self.resolve(direct=none)[0].encoder, "h264_nvenc")   # FFmpeg's, as on Windows
+        args, plan, _ = self.resolve(direct=none, nvidia=False)
+        self.assertEqual(args.encoder, "libx264")
+        self.assertIn("Encoder:     ffmpeg libx264, CRF 16 (auto: no CUDA driver)", self.cli.describe_plan(plan, args))
+        self.assertEqual(self.resolve("--encoder", "hevc_nvenc", direct=none, nvidia=False)[0].encoder, "hevc_nvenc")
+
     def test_opt_outs_skip_the_probes(self):
         args, plan, calls = self.resolve("--no-hwdecode", "--no-gpu-encode", "--input-rgba")
         self.assertEqual((args.hwdecode, args.input_nv12, args.gpu_encode, calls), (False, False, False, []))
@@ -530,8 +540,8 @@ class EncoderTests(unittest.TestCase):
         self.cli.resolve_plan(args)
         return args
 
-    def test_default_command_is_unchanged(self):
-        command = self.cli.encoder(self.args(), Path("out.mp4"), True)
+    def test_nvidia_command_is_unchanged(self):
+        command = self.cli.encoder(self.args("--encoder", "h264_nvenc"), Path("out.mp4"), True)
         self.assertIn("-preset p4 -tune ll -rc constqp -qp 16 -movflags", " ".join(command))
         command = self.cli.encoder(self.args("--encoder", "libx264"), Path("out.mp4"), True)
         self.assertIn("-preset veryfast -crf 16 -threads 4 -movflags", " ".join(command))
