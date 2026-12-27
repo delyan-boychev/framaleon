@@ -3,7 +3,7 @@
 The versions follow [Semantic Versioning](https://semver.org): the first number changes when settings or command-line
 options stop working as before, the second for new features, the third for fixes.
 
-## 1.0.3 (not released yet)
+## 1.0.3 (2026-12-27)
 
 ### New
 
