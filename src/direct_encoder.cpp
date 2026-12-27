@@ -34,6 +34,8 @@ public:
     }
 
     ~SharedLibrary() { dlclose(library_); }
+    SharedLibrary(const SharedLibrary&) = delete;
+    SharedLibrary& operator=(const SharedLibrary&) = delete;
 
     template <typename Function>
     Function* symbol(const char* name) const {
@@ -149,6 +151,8 @@ public:
         : device(device), physical(physical), width(width), height(height), numerator(numerator),
           denominator(denominator), pitch((width + 255) & ~255u), size(VkDeviceSize(pitch) * height * 3 / 2),
           config(config) {}
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
 
     ~Impl() {
         stop();

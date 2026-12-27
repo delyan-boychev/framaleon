@@ -100,7 +100,7 @@ class GpuChoiceTests(unittest.TestCase):
 
     @unittest.skipUnless(LIVE.is_file(), "framaleon-live is not built")
     def test_live_app(self):
-        (card, uuid), (software, software_uuid) = self.cards()
+        (card, _), (software, software_uuid) = self.cards()
         self.assertEqual(self.live()[0], card)
         for options in (["--gpu", software[:6]], ["--gpu", software_uuid]):
             self.assertEqual(self.live(*options)[0], software)

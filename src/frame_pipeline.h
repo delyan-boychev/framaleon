@@ -5,8 +5,8 @@
 #include "color/converter.h"
 #include "direct_encoder.h"
 #include "enhance/hud_net.h"
-#include "interval_plan.h"
 #include "frame_io.h"
+#include "interval_plan.h"
 #include "post/sharpener.h"
 #include "post/upscaler.h"
 #include "rife/interpolator.h"
@@ -14,13 +14,12 @@
 
 #include <array>
 #include <cstdint>
-#include <map>
 #include <functional>
+#include <map>
 #include <memory>
-#include <string>
-#include <vector>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace framaleon {
 

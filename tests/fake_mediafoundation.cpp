@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A capture card for the test on Windows: it takes the place of the two Media Foundation functions that find and open
-// cards. FAKE_V4L2 and FAKE_V4L2_FAULTS describe it as for fake_v4l2.c, plus the fault "busy=N": the first N times it is
-// opened, it stops at once because another program uses it.
+// cards. FAKE_V4L2 and FAKE_V4L2_FAULTS describe it as for fake_v4l2.c, plus two faults. "busy=N": the first N times it is
+// opened, it stops at once because another program uses it. "denied=N": the first N times, Windows does not allow it.
 #include <windows.h>
 #include <mfapi.h>
 #include <mferror.h>
@@ -39,7 +39,7 @@ struct FakeCard {
     unsigned width = 0, height = 0;
     std::vector<std::vector<char>> frames;
     int badEvery = fault("bad"), shortEvery = fault("short"), silentAfter = fault("silent");
-    int unplugAfter = fault("unplug"), busy = fault("busy");
+    int unplugAfter = fault("unplug"), busy = fault("busy"), denied = fault("denied");
     int total = 0;   // frames since the program began
     double goneUntil = 0, silentUntil = 0;
 
@@ -202,6 +202,10 @@ STDAPI MFEnumDeviceSources(IMFAttributes*, IMFActivate*** devices, UINT32* count
         Activate() { MFCreateAttributes(&values_, 2); }
         STDMETHODIMP ActivateObject(REFIID type, void** object) override {
             if (now() < card().goneUntil) return MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED;
+            if (card().denied) {
+                --card().denied;
+                return E_ACCESSDENIED;
+            }
             return Make<Source>().CopyTo(type, object);
         }
         STDMETHODIMP ShutdownObject() override { return S_OK; }

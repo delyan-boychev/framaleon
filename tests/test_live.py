@@ -2,8 +2,8 @@
 
 It runs on Mesa's software device, or on the GPU with FRAMALEON_TEST_GPU=1. The window tests need xvfb-run.
 """
-from fractions import Fraction
 import csv
+from fractions import Fraction
 import importlib.util
 import os
 from pathlib import Path
@@ -15,6 +15,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
@@ -326,8 +327,8 @@ class PresenterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             clip = Path(temp) / "clip.mp4"
             make_clip(clip, "320x180", 30, 2)
-            rows, stderr = self.run_live("--input", str(clip), "--process-size", "320x180", "--method", "repeat",
-                                         "--present-queue", "shared", seconds=4)
+            rows, _ = self.run_live("--input", str(clip), "--process-size", "320x180", "--method", "repeat",
+                                    "--present-queue", "shared", seconds=4)
         self.check_log(rows)
         shown = [int(r["content_tick"]) for r in rows if r["source"] in ("original", "hold")]
         self.assertGreater(len(set(shown)), 20)
@@ -514,6 +515,19 @@ class SettingsTests(unittest.TestCase):
         saved, _ = self.play("capture.mode=junk\ncapture.matrix=2020\nsound.volume=7\nsound.offset_ms=9000\n")
         self.assertEqual((saved["capture.mode"], saved["capture.matrix"], saved["sound.volume"],
                           saved["sound.offset_ms"]), ("", "auto", "1.00", "200"))
+
+    def test_every_tab_with_sound(self):
+        """Opens each part that uses SDL or a thread of its own. The sanitizers then find what is not given back."""
+        with tempfile.TemporaryDirectory() as temp:
+            tone, log = Path(temp) / "tone.mp4", Path(temp) / "sound.csv"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2", "-f", "lavfi", "-i",
+                            "sine=d=2", str(tone)], check=True)
+            with mock.patch.dict(os.environ, SDL_AUDIO_DRIVER="dummy"):
+                tabs = "".join(f"0.5 click @Settings {name}\n" for name in ("Input", "Display", "Input"))
+                _, messages = self.play("", "--input", str(tone), "--sound-log", str(log), "--render-size", "960x540",
+                                        script=f"1 key F2\n{tabs}2 key M\n1 key F2\n0.5 key F1\n0.5 wait\n")
+            self.assertNotIn("no widget", messages)
+            self.assertGreater(len(log.read_text().splitlines()), 10)
 
     def test_mute_key(self):
         saved, _ = self.play("", script="0.5 key M\n1 wait\n")

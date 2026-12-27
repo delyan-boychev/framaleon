@@ -18,5 +18,8 @@ npx wrangler d1 execute framaleon-reports --remote --file schema.sql
 npx wrangler deploy
 ```
 
+A database from before version 1.0.3 needs one more column:
+`npx wrangler d1 execute framaleon-reports --remote --command "ALTER TABLE reports ADD COLUMN state TEXT"`.
+
 Put your database's id and your address into `wrangler.toml` before the last two. Then build the app with
 `-DFRAMALEON_REPORT_URL=https://your-address`. Without it, the app never asks and never sends anything.

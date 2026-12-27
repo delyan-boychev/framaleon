@@ -1,0 +1,13 @@
+# Run by scripts/lint.py. Left out are the checks whose findings here were no problems.
+Checks: >
+  -*,bugprone-*,performance-*,misc-include-cleaner,misc-unused-*,misc-redundant-expression,
+  cppcoreguidelines-owning-memory,cppcoreguidelines-no-malloc,cppcoreguidelines-virtual-class-destructor,
+  modernize-use-override,modernize-use-nullptr,modernize-make-unique,modernize-make-shared,modernize-deprecated-headers,
+  readability-redundant-*,readability-container-size-empty,readability-duplicate-include,
+  -bugprone-easily-swappable-parameters,-bugprone-narrowing-conversions,-bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-incorrect-roundings,-bugprone-misplaced-widening-cast,-bugprone-multi-level-implicit-pointer-conversion,
+  -performance-enum-size,-performance-inefficient-vector-operation,-performance-no-int-to-ptr,
+  -performance-unnecessary-value-param
+CheckOptions:
+  cppcoreguidelines-owning-memory.LegacyResourceProducers: '::malloc;::calloc;::realloc'   # fopen() goes into a unique_ptr
+  misc-include-cleaner.IgnoreHeaders: 'SDL3/.*;vulkan/.*;.*\.inc'

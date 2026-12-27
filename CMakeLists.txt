@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.22)
 project(Framaleon VERSION 1.0.2 LANGUAGES C CXX)
 set(FRAMALEON_VERSION "${PROJECT_VERSION}")   # with "-dev" between releases
 
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)   # for scripts/lint.py
+
 find_package(Vulkan REQUIRED)
 find_package(Threads REQUIRED)
 find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
@@ -80,7 +82,13 @@ if(MSVC)
     endif()
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
 else()
-    set(FRAMALEON_WARNINGS -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+    set(FRAMALEON_WARNINGS -Wall -Wextra -Wpedantic -Wcast-qual -Wunused-macros -Wno-missing-field-initializers
+        "$<$<COMPILE_LANGUAGE:CXX>:-Wextra-semi;-Wnon-virtual-dtor;-Woverloaded-virtual;-Wsuggest-override>")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        list(APPEND FRAMALEON_WARNINGS -Wshadow=local -Wduplicated-cond -Wlogical-op)
+    else()
+        list(APPEND FRAMALEON_WARNINGS -Wshadow)
+    endif()
 endif()
 
 # GPU components shared by the worker, the tools and the live app.
@@ -146,7 +154,8 @@ target_link_libraries(framaleon-doctor PRIVATE framaleon_gpu)
 
 # Clock model and display pacing, without any GPU code.
 add_library(framaleon_live STATIC src/live/clock_model.cpp src/live/pacing.cpp
-                                  src/live/capture.cpp src/live/sound_buffer.cpp src/live/run_stats.cpp)
+                                  src/live/capture.cpp src/live/sound_buffer.cpp src/live/run_stats.cpp
+                                  src/live/run_watch.cpp src/live/card_source.cpp)
 target_compile_features(framaleon_live PUBLIC cxx_std_20)
 target_compile_options(framaleon_live PRIVATE ${FRAMALEON_WARNINGS})
 target_include_directories(framaleon_live PUBLIC src)
@@ -223,7 +232,7 @@ if(FRAMALEON_LIVE)
 
         add_executable(framaleon-live src/live/live_app.cpp src/live/engine.cpp src/live/presenter.cpp
                                       src/live/presenter_times.cpp src/live/file_source.cpp src/live/frame_converter.cpp
-                                      src/live/fake_capture.cpp src/live/sound.cpp src/live/report.cpp
+                                      src/live/media_ptr.cpp src/live/fake_capture.cpp src/live/sound.cpp src/live/report.cpp
                                       src/live/ui.cpp src/live/ui_settings.cpp src/live/ui_probe.cpp
                                       src/frame_change.cpp src/scene_cut.cpp
                                       src/frame_pipeline.cpp ${FRAMALEON_ENCODER} ${FRAMALEON_FONT_SOURCES}
@@ -233,7 +242,7 @@ if(FRAMALEON_LIVE)
         elseif(WIN32)
             set(FRAMALEON_CAPTURE src/live/capture_mediafoundation.cpp src/live/captured_picture.cpp)
             # Windows N comes without Media Foundation. The app starts there too, only capture cards don't work.
-            target_link_libraries(framaleon-live PRIVATE mf mfplat mfreadwrite mfuuid ole32 cfgmgr32 delayimp)
+            target_link_libraries(framaleon-live PRIVATE mf mfplat mfreadwrite mfuuid ole32 cfgmgr32 runtimeobject delayimp)
             target_link_options(framaleon-live PRIVATE /DELAYLOAD:mf.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
         endif()
         if(FRAMALEON_CAPTURE)
@@ -274,13 +283,14 @@ if(FRAMALEON_LIVE)
 
         # The capture code's test, with a fake card: a library that answers the V4L2 calls, or on Windows a part of the test.
         if(FRAMALEON_CAPTURE)
-            add_executable(framaleon-capture-test tests/capture_test.cpp ${FRAMALEON_CAPTURE} src/live/frame_converter.cpp)
+            add_executable(framaleon-capture-test tests/capture_test.cpp ${FRAMALEON_CAPTURE} src/live/frame_converter.cpp
+                                                 src/live/media_ptr.cpp)
             target_compile_options(framaleon-capture-test PRIVATE ${FRAMALEON_WARNINGS})
             target_link_libraries(framaleon-capture-test PRIVATE framaleon_live PkgConfig::FRAMALEON_FFMPEG
                                                                  Threads::Threads)
             if(WIN32)
                 target_sources(framaleon-capture-test PRIVATE tests/fake_mediafoundation.cpp)
-                target_link_libraries(framaleon-capture-test PRIVATE mfplat mfuuid ole32 cfgmgr32)
+                target_link_libraries(framaleon-capture-test PRIVATE mfplat mfuuid ole32 cfgmgr32 runtimeobject)
             else()
                 add_library(framaleon-fake-v4l2 MODULE tests/fake_v4l2.c)
                 target_link_libraries(framaleon-fake-v4l2 PRIVATE ${CMAKE_DL_LIBS})

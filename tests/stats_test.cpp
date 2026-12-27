@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's statistics on series whose results are known.
 #include "live/run_stats.h"
+#include "live/run_watch.h"
 
 #include <cmath>
 #include <cstdio>
@@ -113,9 +114,44 @@ void whatIsLeftOut() {
     check(view[kShown].avg, -1, "reset clears all");
 }
 
+// The console goes off after two minutes and stays off, and the refreshes missed meanwhile say nothing about the computer.
+void aPictureThatStops() {
+    RunWatch watch(100);
+    CaptureStatus card;
+    int64_t missed = 0;
+    const auto pass = [&](double from, double to, CaptureState state, const char* problem = "") {
+        card.state = state;
+        card.problem = problem;
+        const bool picture = state == CaptureState::Running;
+        for (double t = from; t < to; ++t) {
+            missed += picture ? 1 : 60;
+            watch.add({t + 1, &card, picture ? 30.0 : 0.0, picture ? 60.0 : 0.0, picture ? 50.0 : t * 1e3, picture ? t / 10 : 0, missed});
+        }
+    };
+    pass(100, 102, CaptureState::Waiting);
+    pass(102, 222, CaptureState::Running);
+    pass(222, 672, CaptureState::NoFrames);
+    check(watch.firstPictureSec(), 3, "the first picture came after");
+    check(watch.pictureSec(), 120, "time with a picture");
+    check(watch.steadySec(), 0, "none now");
+    check(watch.stops(), 1, "stops");
+    check(watch.stoppedSec(), 450, "time without");
+    check(watch.stopReason() == "no signal", 1, "for want of a signal");
+    check(watch.usualFpsIn(), 30, "the game's usual rate");
+    check(watch.usualDelayMs(), 50, "the usual delay");
+    check(double(missed - watch.missedWithout()), 120, "refreshes missed with a picture");
+    check(watch.gpuMsAtStart(), 13.1, "the graphics card's time after half a minute");
+    pass(672, 675, CaptureState::Running);
+    pass(675, 676, CaptureState::Lost, "unplugged");
+    check(watch.stops() * 10 + (watch.stopReason() == "unplugged"), 21, "a second stop, unplugged");
+    card.problem = "Anna's card: error 0xC00D3EA3";
+    check(stopReason(card) == "error 0xC00D3EA3", 1, "an error without the card's name");
+}
+
 } // namespace
 
 int main() {
+    aPictureThatStops();
     knownSeries();
     onlyTheLastMinute();
     tooLittle();

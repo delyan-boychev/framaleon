@@ -461,7 +461,7 @@ class AutoFlowTests(unittest.TestCase):
             self.skipTest("the default device is a software rasterizer")
         # 1 fps: 2 s per pair, so every preset fits; each is measured, smallest first.
         report = self.auto(1920, 1080, 1)
-        measured = [line for line in report.splitlines() if line.startswith("budget")][0]
+        measured = next(line for line in report.splitlines() if line.startswith("budget"))
         positions = [measured.index(f"{name} {size}") for name, size in (
             ("low", "512x288"), ("medium", "680x384"), ("high", "768x432"), ("max", "1024x576"))]
         self.assertEqual(positions, sorted(positions))

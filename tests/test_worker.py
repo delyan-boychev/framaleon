@@ -9,7 +9,6 @@ import sys
 import tempfile
 import unittest
 
-
 WORKER = Path(__file__).resolve().parents[1] / "build/framaleon-worker"
 SIZE = 12 * 12 * 4
 NOISE = 2        # +-levels of synthetic noise per byte in the noisy detector tests

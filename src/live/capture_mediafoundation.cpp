@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Capture on Windows: a Media Foundation source reader, which calls back with each frame.
-#include "live/capture.h"
 #include "live/captured_picture.h"
+#include "live/card_source.h"
 #include "live/frame_converter.h"
 #include "live/host_clock.h"
 
 #include <windows.h>
+#include <devicetopology.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mmdeviceapi.h>
+#include <roapi.h>
+#include <strmif.h>
+#include <windows.security.authorization.appcapabilityaccess.h>
 #include <wrl/client.h>
 #include <wrl/implements.h>
+#include <wrl/wrappers/corewrappers.h>
 
 #include <initguid.h>
 #include <cfgmgr32.h>
@@ -20,16 +25,14 @@
 #include <functiondiscoverykeys_devpkey.h>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
-#include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
-#include <stdexcept>
 #include <utility>
 
 namespace framaleon::live {
@@ -38,12 +41,6 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-// The same times as on Linux (capture_v4l2.cpp).
-constexpr double kNoFramesPeriods = 5;   // this many frame times without one count as no signal
-constexpr double kFirstFrameSec = 3;     // cards need a moment to start
-constexpr double kReopenSec = 3;         // reopen the card this often while there is no signal
-constexpr double kRestartSec = 0.25;     // after a longer pause the clock starts afresh
-constexpr double kSearchSec = 0.5;       // how often to look for a missing card
 constexpr DWORD kVideo = DWORD(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 
 std::string utf8(const wchar_t* text) {
@@ -55,14 +52,46 @@ std::string utf8(const wchar_t* text) {
     return out;
 }
 
+// Starts COM at the first call, so that no thread has to do it itself.
+bool com() {
+    static const bool ready = [] {
+        CO_MTA_USAGE_COOKIE cookie;
+        return SUCCEEDED(CoIncrementMTAUsage(&cookie));
+    }();
+    return ready;
+}
+
 // Starts Media Foundation at the first call. Windows N comes without it, so it is loaded only when needed.
 bool mediaFoundation() {
     static const bool ready = [] {
         if (!LoadLibraryW(L"mfplat.dll") || !LoadLibraryW(L"mf.dll") || !LoadLibraryW(L"mfreadwrite.dll")) return false;
-        CO_MTA_USAGE_COOKIE cookie;   // so that no thread has to start COM itself
-        return SUCCEEDED(CoIncrementMTAUsage(&cookie)) && SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
+        return com() && SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
     }();
     return ready;
+}
+
+// What the privacy settings say. Windows before version 1903 has no such call.
+Access accessTo(const wchar_t* capability) {
+    namespace Windows = ABI::Windows::Security::Authorization::AppCapabilityAccess;
+    using Microsoft::WRL::Wrappers::HStringReference;
+    ComPtr<Windows::IAppCapabilityStatics> factory;
+    ComPtr<Windows::IAppCapability> found;
+    Windows::AppCapabilityAccessStatus status{};
+    if (!com() ||
+        FAILED(RoGetActivationFactory(
+            HStringReference(RuntimeClass_Windows_Security_Authorization_AppCapabilityAccess_AppCapability).Get(),
+            IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->Create(HStringReference(capability, unsigned(wcslen(capability))).Get(), &found)) ||
+        FAILED(found->CheckAccess(&status))) {
+        return Access::Unknown;
+    }
+    switch (status) {
+    case Windows::AppCapabilityAccessStatus_Allowed: return Access::Allowed;
+    case Windows::AppCapabilityAccessStatus_UserPromptRequired: return Access::Asking;
+    case Windows::AppCapabilityAccessStatus_DeniedByUser:
+    case Windows::AppCapabilityAccessStatus_DeniedBySystem: return Access::Denied;
+    default: return Access::Unknown;
+    }
 }
 
 std::string problemText(HRESULT result) {
@@ -118,60 +147,92 @@ std::string textOf(IMFActivate* card, const GUID& key) {
     return out;
 }
 
-// The device a picture or sound interface belongs to. Everything built into a laptop shares one that says nothing.
-bool usable(const GUID& container) {
+// Names the device that a picture or sound interface is part of. Everything built into the computer shares one container
+// that says nothing, and so do the cards inside it.
+std::string containerText(const GUID& container) {
     static constexpr GUID kBuiltIn = {0, 0, 0, {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}};
-    return container != GUID{} && container != kBuiltIn;
+    wchar_t text[40] = {};
+    if (container == GUID{} || container == kBuiltIn) return {};
+    StringFromGUID2(container, text, 40);
+    return utf8(text);
 }
 
-GUID containerOf(IMFActivate* card) {
+// The maker's and the product's number in a device's path, such as "vid_534d&pid_2109" (USB) or "ven_12ab&dev_0380" (PCI).
+std::string modelIn(std::string path) {
+    for (char& c : path) c = char(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    constexpr size_t kLength = 17;
+    for (const auto& [maker, product] : {std::pair{"vid_", "&pid_"}, {"ven_", "&dev_"}}) {
+        const size_t at = path.find(maker);
+        if (at != std::string::npos && path.compare(at + 8, 5, product) == 0) return path.substr(at, kLength);
+    }
+    return {};
+}
+
+std::string containerOf(const wchar_t* link) {
     GUID container{};
-    wchar_t* link = nullptr;
-    UINT32 length = 0;
-    if (FAILED(card->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &link, &length))) return {};
     wchar_t instance[MAX_DEVICE_ID_LEN] = {};
     ULONG bytes = sizeof instance;
     DEVPROPTYPE type = 0;
     DEVINST node = 0;
     if (CM_Get_Device_Interface_PropertyW(link, &DEVPKEY_Device_InstanceId, &type, reinterpret_cast<BYTE*>(instance), &bytes,
-                                          0) == CR_SUCCESS &&
-        CM_Locate_DevNodeW(&node, instance, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS) {
-        bytes = sizeof container;
-        if (CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ContainerId, &type, reinterpret_cast<BYTE*>(&container), &bytes,
-                                     0) != CR_SUCCESS) {
-            container = {};
-        }
+                                          0) != CR_SUCCESS ||
+        CM_Locate_DevNodeW(&node, instance, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) {
+        return {};
     }
-    CoTaskMemFree(link);
-    return container;
+    bytes = sizeof container;
+    if (CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ContainerId, &type, reinterpret_cast<BYTE*>(&container), &bytes, 0) !=
+        CR_SUCCESS) {
+        return {};
+    }
+    return containerText(container);
 }
 
-// The name of the sound input in the same device.
-std::string soundNameOf(IMFActivate* card) {
-    const GUID wanted = containerOf(card);
+// The path of the device behind a sound input.
+std::string pathOf(IMMDevice* input) {
+    ComPtr<IDeviceTopology> topology;
+    ComPtr<IConnector> connector;
+    wchar_t* path = nullptr;
+    if (FAILED(input->Activate(__uuidof(IDeviceTopology), CLSCTX_ALL, nullptr,
+                               reinterpret_cast<void**>(topology.GetAddressOf()))) ||
+        FAILED(topology->GetConnector(0, &connector)) || FAILED(connector->GetDeviceIdConnectedTo(&path))) {
+        return {};
+    }
+    const std::string out = utf8(path);
+    CoTaskMemFree(path);
+    return out;
+}
+
+std::vector<SoundInput> soundInputs() {
+    std::vector<SoundInput> found;
     ComPtr<IMMDeviceEnumerator> all;
     ComPtr<IMMDeviceCollection> inputs;
     UINT count = 0;
-    if (!usable(wanted) ||
-        FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&all))) ||
-        FAILED(all->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &inputs)) || FAILED(inputs->GetCount(&count))) {
-        return {};
+    if (!com() || FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&all))) ||
+        FAILED(all->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE | DEVICE_STATE_DISABLED, &inputs)) ||
+        FAILED(inputs->GetCount(&count))) {
+        return found;
     }
-    std::string name;
-    for (UINT i = 0; i < count && name.empty(); ++i) {
+    for (UINT i = 0; i < count; ++i) {
         ComPtr<IMMDevice> input;
         ComPtr<IPropertyStore> properties;
-        if (FAILED(inputs->Item(i, &input)) || FAILED(input->OpenPropertyStore(STGM_READ, &properties))) continue;
+        DWORD state = 0;
+        if (FAILED(inputs->Item(i, &input)) || FAILED(input->OpenPropertyStore(STGM_READ, &properties)) ||
+            FAILED(input->GetState(&state))) {
+            continue;
+        }
         PROPVARIANT container, text;
         PropVariantInit(&container);
         PropVariantInit(&text);
         properties->GetValue(PKEY_Device_ContainerId, &container);
         properties->GetValue(PKEY_Device_FriendlyName, &text);
-        if (container.vt == VT_CLSID && *container.puuid == wanted && text.vt == VT_LPWSTR) name = utf8(text.pwszVal);
+        if (text.vt == VT_LPWSTR) {
+            found.push_back({utf8(text.pwszVal), container.vt == VT_CLSID ? containerText(*container.puuid) : std::string(),
+                             modelIn(pathOf(input.Get())), state != DEVICE_STATE_ACTIVE});
+        }
         PropVariantClear(&container);
         PropVariantClear(&text);
     }
-    return name;
+    return found;
 }
 
 using Taken = std::function<void(HRESULT, LONGLONG, IMFSample*)>;
@@ -260,8 +321,12 @@ struct Card {
 std::string idOf(IMFActivate* card) { return textOf(card, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK); }
 
 // Asking for a card's modes opens it, so they are asked for only once while it is plugged in.
+struct Known {
+    std::vector<CaptureMode> modes;
+    bool camera = false;   // its exposure or focus can be set
+};
 std::mutex knownMutex;
-std::map<std::string, std::vector<CaptureMode>> knownModes;   // by the card's id
+std::map<std::string, Known> knownCards;   // by the card's id
 
 std::vector<ComPtr<IMFActivate>> findCards() {
     std::vector<ComPtr<IMFActivate>> cards;
@@ -276,44 +341,57 @@ std::vector<ComPtr<IMFActivate>> findCards() {
     for (UINT32 i = 0; i < count; ++i) cards.emplace_back().Attach(found[i]);
     CoTaskMemFree(found);
     std::lock_guard lock(knownMutex);
-    std::erase_if(knownModes, [&](const auto& known) {
+    std::erase_if(knownCards, [&](const auto& known) {
         return std::none_of(cards.begin(), cards.end(), [&](const auto& card) { return idOf(card.Get()) == known.first; });
     });
     return cards;
+}
+
+// Whether the exposure or the focus can be set. Capture cards have neither.
+bool hasLens(IMFMediaSource* source) {
+    ComPtr<IAMCameraControl> settings;
+    if (!source || FAILED(source->QueryInterface(IID_PPV_ARGS(&settings)))) return false;
+    for (const long property : {long(CameraControl_Exposure), long(CameraControl_Focus)}) {
+        long low = 0, high = 0, step = 0, usual = 0, flags = 0;
+        if (SUCCEEDED(settings->GetRange(property, &low, &high, &step, &usual, &flags)) && high > low) return true;
+    }
+    return false;
 }
 
 HRESULT describe(IMFActivate* card, CaptureDevice& device) {
     device = {};
     device.id = idOf(card);
     device.name = textOf(card, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
-    device.soundName = soundNameOf(card);
+    const std::string model = modelIn(device.id);
+    const std::string maker = model.rfind("vid_", 0) == 0 ? model.substr(4, 4) : std::string();
+    const bool builtIn = !maker.empty() && containerOf(std::filesystem::path(device.id).c_str()).empty();
+    device.kind = kindOf(device.name, maker, builtIn);
     std::lock_guard lock(knownMutex);
-    if (const auto known = knownModes.find(device.id); known != knownModes.end()) {
-        device.modes = known->second;
-        return S_OK;
+    auto known = knownCards.find(device.id);
+    HRESULT result = S_OK;
+    if (known == knownCards.end()) {
+        Card opened;
+        result = opened.open(card, [](HRESULT, LONGLONG, IMFSample*) {});
+        Known found;
+        if (SUCCEEDED(result)) found = {opened.modes(), hasLens(opened.source.Get())};
+        opened.close(card);
+        if (found.modes.empty()) return result;
+        known = knownCards.emplace(device.id, std::move(found)).first;
     }
-    Card opened;
-    const HRESULT result = opened.open(card, [](HRESULT, LONGLONG, IMFSample*) {});
-    if (SUCCEEDED(result)) device.modes = opened.modes();
-    opened.close(card);
-    if (!device.modes.empty()) knownModes[device.id] = device.modes;
+    device.modes = known->second.modes;
+    device.kind = kindOf(device.name, maker, builtIn || known->second.camera);
     return result;
 }
 
-class MfSource : public CaptureSource {
+class MfSource : public CardSource {
 public:
     MfSource(const CaptureSettings& settings, uint32_t width, uint32_t height)
-        : width_(width), height_(height), settings_(settings), converter_(width, height, 3) {}
-    ~MfSource() override { closeDevice(); }
+        : CardSource(settings, width, height), converter_(width, height, 3) {}
+    ~MfSource() override { closeCard(); }
 
     bool read(Frame& frame, FrameStamp& stamp) override {
         while (!stopping_) {
-            if (reopen_.exchange(false)) closeDevice();
-            if (!activate_ && (hostSeconds() < retryAt_ || !openAny())) {
-                std::unique_lock lock(mutex_);
-                changed_.wait_for(lock, std::chrono::duration<double>(kSearchSec), [&] { return stopping_ || reopen_; });
-                continue;
-            }
+            if (!ready()) continue;
             ComPtr<IMFSample> sample;
             double arrival = 0;
             HRESULT failure = S_OK;
@@ -327,131 +405,64 @@ public:
             }
             const double now = hostSeconds();
             if (sample && convert(sample.Get(), frame)) {
-                stampFrame(sample.Get(), arrival, now, stamp);
-                lastFrame_ = now;
-                failing_ = false;
-                setState(CaptureState::Running);
+                stamp = stampOf(sample.Get(), arrival, now);
                 return true;
             }
             if (FAILED(failure)) lose(problemText(failure));
-            else checkSignal(now);
+            else noFrame(now);
         }
         return false;
     }
 
-    void stop() override {
-        std::lock_guard lock(mutex_);
-        stopping_ = true;
-        changed_.notify_all();
-    }
-
-    double fps() const override {
-        std::lock_guard lock(mutex_);
-        return mode_.fps();
-    }
-
-    std::string description() const override {
-        std::lock_guard lock(mutex_);
-        return status_.device.empty() ? std::string("capture card") : status_.device + ", " + status_.mode;
-    }
-
-    CaptureStatus status() const override {
-        std::lock_guard lock(mutex_);
-        return status_;
-    }
-
-    void configure(const CaptureSettings& settings) override {
-        std::lock_guard lock(mutex_);
-        if (settings.device != settings_.device || settings.mode != settings_.mode) reopen_ = true;
-        settings_ = settings;
-        status_.colors = captureColors(settings_, mode_, driverColors_ ? &*driverColors_ : nullptr);
-        changed_.notify_all();
-    }
-
 private:
-    void setState(CaptureState state) {
-        std::lock_guard lock(mutex_);
-        if (status_.state == state) return;
-        status_.state = state;
-        status_.problem.clear();
-        std::fprintf(stderr, "Framaleon live: %s: %s\n", status_.device.c_str(),
-                     state == CaptureState::Running ? "receiving frames" : "no signal");
-    }
+    bool isOpen() const override { return activate_; }
 
-    void checkSignal(double now) {
-        const double limit = lastFrame_ > opened_ ? kNoFramesPeriods / fps() : kFirstFrameSec;
-        if (now - std::max(lastFrame_, opened_) <= std::max(limit, 0.05)) return;
-        setState(CaptureState::NoFrames);
-        if (now - std::max(lastFrame_, opened_) > kReopenSec) closeDevice();
-    }
-
-    void lose(const std::string& why) {
-        closeDevice();
-        retryAt_ = hostSeconds() + kSearchSec;
-        std::lock_guard lock(mutex_);
-        if (!failing_) std::fprintf(stderr, "Framaleon live: %s: %s\n", status_.device.c_str(), why.c_str());
-        failing_ = lastFrame_ < opened_;
-        status_.state = CaptureState::Lost;
-        status_.problem = why;
-    }
-
-    void closeDevice() {
+    void closeCard() override {
         if (!activate_) return;
         card_.close(activate_.Get());
         activate_.Reset();
-        restart_ = true;
         std::lock_guard lock(mutex_);
         newest_.Reset();
         failure_ = S_OK;
     }
 
-    // Opens the chosen card. Without a choice, the one that was in use, else the first.
-    bool openAny() {
-        CaptureSettings settings;
-        std::string previous;
-        {
-            std::lock_guard lock(mutex_);
-            settings = settings_;
-            previous = status_.device;
-        }
+    bool openCard(Attempt& search) override {
         if (!mediaFoundation()) {
-            return report(CaptureState::Denied, "this Windows has no Media Foundation (install the Media Feature Pack)");
+            search.denied("this Windows has no Media Foundation (install the Media Feature Pack)");
+            return false;
         }
-        CaptureState state = CaptureState::Lost;
-        std::string problem = settings.device.empty() ? "no capture card found" : settings.device + " not found";
         const auto cards = findCards();
-        for (const std::string& name : {settings.device.empty() ? previous : settings.device, std::string()}) {
-            if (name.empty() && !settings.device.empty()) break;
+        if (!cards.empty() && status().problem.empty() && cameraAccess() == Access::Asking) {
+            Attempt asking = search;
+            asking.denied("Windows asks whether the camera may be used. The capture card counts as one");
+            say(asking);   // opening the card waits for the answer
+        }
+        for (const auto& step : search.steps) {
             for (const auto& card : cards) {
                 CaptureDevice device;
                 HRESULT result = describe(card.Get(), device);
-                if (!(name.empty() || name == device.name || name == device.id)) continue;
+                if (!search.wants(step, device)) continue;
                 if (SUCCEEDED(result)) {
                     if (device.modes.empty()) continue;
-                    result = startDevice(card.Get(), device, settings);
+                    result = startDevice(card.Get(), device, search.settings);
                     if (SUCCEEDED(result)) return true;
                 }
-                if (result == E_ACCESSDENIED) state = CaptureState::Denied;
-                problem = result == E_ACCESSDENIED ? "no permission to use the capture card (allow desktop apps in Settings > "
-                                                     "Privacy & security > Camera)"
-                                                   : device.name + ": " + problemText(result);
+                if (result != E_ACCESSDENIED) {
+                    search.failed(device, problemText(result));
+                } else if (cameraAccess() == Access::Allowed) {
+                    search.denied("the capture card is blocked, although Windows allows it. An antivirus program with webcam "
+                                  "protection may do that", kCameraPage);
+                } else {
+                    search.denied("Windows does not let this app use the camera, and a capture card counts as one. Turn on "
+                                  "camera access for desktop apps; the picture then starts by itself", kCameraPage);
+                }
             }
         }
-        return report(state, problem);
-    }
-
-    bool report(CaptureState state, const std::string& problem) {
-        std::lock_guard lock(mutex_);
-        if (status_.problem != problem) std::fprintf(stderr, "Framaleon live: %s\n", problem.c_str());
-        status_.state = state;
-        status_.problem = problem;
         return false;
     }
 
     HRESULT startDevice(IMFActivate* activate, const CaptureDevice& device, const CaptureSettings& settings) {
-        ModeWish wish;
-        parseModeWish(settings.mode, wish);
-        const CaptureMode mode = *chooseMode(device.modes, wish, width_, height_);
+        const CaptureMode mode = modeFor(device, settings);
         activate_ = activate;
         ComPtr<IMFMediaType> type;
         HRESULT result = card_.open(activate, [this](HRESULT error, LONGLONG, IMFSample* sample) { take(error, sample); });
@@ -460,44 +471,29 @@ private:
             result = type ? card_.reader->SetCurrentMediaType(kVideo, nullptr, type.Get()) : MF_E_INVALIDMEDIATYPE;
         }
         if (SUCCEEDED(result)) {
-            std::lock_guard lock(mutex_);
-            mode_ = mode;
             stride_ = int(MFGetAttributeUINT32(type.Get(), MF_MT_DEFAULT_STRIDE, 0));
-            readDriverColors(type.Get());
-            status_.colors = captureColors(settings_, mode, driverColors_ ? &*driverColors_ : nullptr);
+            useMode(mode, driverColors(type.Get(), mode));
         }
         if (SUCCEEDED(result)) result = card_.reader->SetStreamSelection(DWORD(MF_SOURCE_READER_ALL_STREAMS), FALSE);
         if (SUCCEEDED(result)) result = card_.reader->SetStreamSelection(kVideo, TRUE);
         if (SUCCEEDED(result)) result = card_.frames->start(card_.reader.Get());
         if (FAILED(result)) {
-            closeDevice();
+            closeCard();
             return result;
         }
 
-        opened_ = hostSeconds();
-        std::lock_guard lock(mutex_);
-        status_.device = device.name;
-        status_.model = device.model.empty() ? device.name : device.model;
-        status_.soundName = device.soundName;
-        status_.mode = mode.name();
-        if (failing_) return S_OK;   // the message stays until a frame comes
-        if (status_.state != CaptureState::NoFrames) status_.state = CaptureState::Waiting;
-        status_.problem.clear();
-        std::fprintf(stderr, "Framaleon live: %s (%s): %s, BT.%s %s range\n", device.name.c_str(), device.id.c_str(),
-                     status_.mode.c_str(), status_.colors.bt709 ? "709" : "601",
-                     status_.colors.full ? "full" : "limited");
+        opened(device);
         return S_OK;
     }
 
-    // Called with mutex_ held. Takes only what the driver states outright.
-    void readDriverColors(IMFMediaType* type) {
-        driverColors_.reset();
+    // Only what the driver states outright.
+    static std::optional<CaptureColors> driverColors(IMFMediaType* type, const CaptureMode& mode) {
         const UINT32 matrix = MFGetAttributeUINT32(type, MF_MT_YUV_MATRIX, MFVideoTransferMatrix_Unknown);
         const UINT32 range = MFGetAttributeUINT32(type, MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_Unknown);
-        if (matrix == MFVideoTransferMatrix_Unknown && range == MFNominalRange_Unknown) return;
-        CaptureColors colors{mode_.height >= 720, range == MFNominalRange_0_255};
+        if (matrix == MFVideoTransferMatrix_Unknown && range == MFNominalRange_Unknown) return {};
+        CaptureColors colors{mode.height >= 720, range == MFNominalRange_0_255};
         if (matrix != MFVideoTransferMatrix_Unknown) colors.bt709 = matrix == MFVideoTransferMatrix_BT709;
-        driverColors_ = colors;
+        return colors;
     }
 
     // On a thread of Media Foundation's: keeps only the newest frame.
@@ -512,22 +508,12 @@ private:
         changed_.notify_all();
     }
 
-    void stampFrame(IMFSample* sample, double arrival, double now, FrameStamp& stamp) {
-        // The driver's time is on the performance counter, as hostSeconds() is, in units of 100 ns.
+    FrameStamp stampOf(IMFSample* sample, double arrival, double now) {
+        // The driver's time is on the performance counter, as hostSeconds() is, in units of 100 ns. Windows does not count
+        // the frames.
         UINT64 taken = 0;
-        double time = SUCCEEDED(sample->GetUINT64(MFSampleExtension_DeviceTimestamp, &taken)) ? double(taken) * 1e-7 : arrival;
-        if (time > now || time <= lastTime_ || now - time > 0.5) time = arrival;
-        if (now - lastFrame_ > kRestartSec) restart_ = true;
-        // Windows does not count the frames, so go by the time.
-        const int64_t step = restart_ ? 1 : std::max<int64_t>(1, std::llround((time - lastTime_) * fps()));
-        sequence_ += step;
-        if (step > 1) {
-            std::lock_guard lock(mutex_);
-            status_.missing += step - 1;
-        }
-        lastTime_ = time;
-        stamp = {sequence_, time, restart_};
-        restart_ = false;
+        if (FAILED(sample->GetUINT64(MFSampleExtension_DeviceTimestamp, &taken))) taken = 0;
+        return gotFrame(double(taken) * 1e-7, arrival, now);
     }
 
     bool convert(IMFSample* sample, Frame& frame) {
@@ -541,25 +527,14 @@ private:
         return picture;
     }
 
-    const uint32_t width_, height_;
-    mutable std::mutex mutex_;   // guards everything down to failure_, and mode_ outside the reading thread
-    std::condition_variable changed_;
-    CaptureSettings settings_;
-    CaptureStatus status_;
-    CaptureMode mode_;
-    std::optional<CaptureColors> driverColors_;
+    // mutex_ guards these three.
     ComPtr<IMFSample> newest_;
     double arrival_ = 0;       // when newest_ came
     HRESULT failure_ = S_OK;   // why Windows stopped the card
-    std::atomic<bool> stopping_{false}, reopen_{false};
     // The rest belongs to the reading thread.
     ComPtr<IMFActivate> activate_;
     Card card_;
     int stride_ = 0;
-    int64_t sequence_ = -1;
-    bool restart_ = true;
-    bool failing_ = false;   // the card opens, but stops before its first frame
-    double opened_ = 0, lastFrame_ = 0, lastTime_ = 0, retryAt_ = 0;
     FrameConverter converter_;
     CapturedPicture picture_;
 };
@@ -570,10 +545,21 @@ std::vector<CaptureDevice> listCaptureDevices() {
     std::vector<CaptureDevice> devices;
     for (const auto& card : findCards()) {
         CaptureDevice device;
-        if (SUCCEEDED(describe(card.Get(), device)) && !device.modes.empty()) devices.push_back(std::move(device));
+        if (FAILED(describe(card.Get(), device)) || device.modes.empty()) continue;
+        device.soundName = findCardSound(device.id).name;
+        devices.push_back(std::move(device));
     }
     return devices;
 }
+
+CardSound findCardSound(const std::string& cardId) {
+    const std::vector<SoundInput> inputs = soundInputs();
+    const SoundInput* const input = chooseSoundInput(inputs, containerOf(std::filesystem::path(cardId).c_str()), modelIn(cardId));
+    return input ? CardSound{input->name, input->off} : CardSound{};
+}
+
+Access cameraAccess() { return accessTo(L"webcam"); }
+Access microphoneAccess() { return accessTo(L"microphone"); }
 
 std::unique_ptr<CaptureSource> openCapture(const CaptureSettings& settings, uint32_t width, uint32_t height) {
     return std::make_unique<MfSource>(settings, width, height);

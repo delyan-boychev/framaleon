@@ -2,16 +2,16 @@
 // framaleon-worker: reads raw frames on stdin, finds the real frames, generates the ones in between and writes the
 // result to stdout or a direct encoder. framaleon.py builds its command line.
 #include "auto_flow.h"
-#include "resources.h"
+#include "elapsed.h"
 #include "frame_change.h"
 #include "frame_io.h"
 #include "frame_pipeline.h"
 #include "interval_plan.h"
 #include "platform.h"
 #include "replay.h"
+#include "resources.h"
 #include "rife/model.h"
 
-#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -25,10 +25,6 @@
 
 namespace {
 using namespace framaleon;
-
-double elapsedMs(Clock::time_point started) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - started).count();
-}
 
 struct CadenceOptions {
     int maxGap = 4;                          // longest interval, in output ticks, that is interpolated
@@ -62,9 +58,9 @@ void process(const Options& options, std::ostream& report) {
             // Measure the frame while the rest of it is still being decoded.
             double detectorMs = 0;
             detector.begin(anchor->data(), frame.data());
-            available = readFrame(frame, [&](size_t bytes) {
+            available = readFrame(frame, [&](size_t count) {
                 const auto detectorStarted = Clock::now();
-                detector.arrived(bytes);
+                detector.arrived(count);
                 detectorMs += elapsedMs(detectorStarted);
             });
             cadenceMs += detectorMs;

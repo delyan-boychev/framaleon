@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "live/presenter.h"
 
+#include "percentile.h"
 #include "platform.h"
+#include "vk/result.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
-#include <imgui.h>
 #include <backends/imgui_impl_vulkan.h>
+#include <imgui.h>
 
 #include <algorithm>
 #include <cmath>
@@ -23,16 +25,6 @@ void sleepFor(double seconds) {
 
 namespace {
 
-void check(VkResult result, const char* what) {
-    if (result != VK_SUCCESS) throw std::runtime_error(std::string(what) + " failed: VkResult " + std::to_string(int(result)));
-}
-
-double percentileMs(std::vector<double> values, double fraction) {
-    if (values.empty()) return 0;
-    std::sort(values.begin(), values.end());
-    const size_t index = std::min(values.size() - 1, size_t(fraction * double(values.size() - 1) + 0.5));
-    return values[index] * 1e3;
-}
 } // namespace
 
 Presenter::Presenter(VkContext& context, SDL_Window* window, const PresenterOptions& options, std::mutex& lock)
@@ -52,18 +44,18 @@ Presenter::Presenter(VkContext& context, SDL_Window* window, const PresenterOpti
     VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     poolInfo.queueFamilyIndex = context_.presentFamily();
-    check(vkCreateCommandPool(device_, &poolInfo, nullptr, &pool_), "vkCreateCommandPool");
+    checkVk(vkCreateCommandPool(device_, &poolInfo, nullptr, &pool_), "vkCreateCommandPool");
     inFlight_.resize(size_t(options_.queued) + 1);
     for (InFlight& slot : inFlight_) {
         VkCommandBufferAllocateInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         info.commandPool = pool_;
         info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         info.commandBufferCount = 1;
-        check(vkAllocateCommandBuffers(device_, &info, &slot.commands), "vkAllocateCommandBuffers");
+        checkVk(vkAllocateCommandBuffers(device_, &info, &slot.commands), "vkAllocateCommandBuffers");
         VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        check(vkCreateFence(device_, &fence, nullptr, &slot.fence), "vkCreateFence");
+        checkVk(vkCreateFence(device_, &fence, nullptr, &slot.fence), "vkCreateFence");
         VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        check(vkCreateSemaphore(device_, &semaphore, nullptr, &slot.acquired), "vkCreateSemaphore");
+        checkVk(vkCreateSemaphore(device_, &semaphore, nullptr, &slot.acquired), "vkCreateSemaphore");
     }
     uint32_t familyCount = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(context_.physical(), &familyCount, nullptr);
@@ -78,7 +70,7 @@ Presenter::Presenter(VkContext& context, SDL_Window* window, const PresenterOpti
         VkQueryPoolCreateInfo query{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         query.queryType = VK_QUERY_TYPE_TIMESTAMP;
         query.queryCount = uint32_t(3 * inFlight_.size());
-        check(vkCreateQueryPool(device_, &query, nullptr, &queries_), "vkCreateQueryPool");
+        checkVk(vkCreateQueryPool(device_, &query, nullptr, &queries_), "vkCreateQueryPool");
     }
     if (!options_.timingLog.empty()) {
         log_.open(options_.timingLog);
@@ -138,7 +130,7 @@ void Presenter::createRenderPass(VkImageLayout finalLayout) {
     info.pAttachments = &attachment;
     info.subpassCount = 1;
     info.pSubpasses = &subpass;
-    check(vkCreateRenderPass(device_, &info, nullptr, &renderPass_), "vkCreateRenderPass");
+    checkVk(vkCreateRenderPass(device_, &info, nullptr, &renderPass_), "vkCreateRenderPass");
 }
 
 void Presenter::createOffscreen() {
@@ -168,7 +160,7 @@ void Presenter::createOffscreen() {
         framebuffer.height = extent_.height;
         framebuffer.layers = 1;
         VkFramebuffer made = VK_NULL_HANDLE;
-        check(vkCreateFramebuffer(device_, &framebuffer, nullptr, &made), "vkCreateFramebuffer");
+        checkVk(vkCreateFramebuffer(device_, &framebuffer, nullptr, &made), "vkCreateFramebuffer");
         framebuffers_.push_back(made);
         readback_.push_back(context_.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true));
         if (!readback_.back().mapped) throw std::runtime_error("Could not create the off-screen readback buffers");
@@ -188,7 +180,7 @@ void Presenter::createOffscreen() {
         " -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv -movflags +faststart " + quoted;
     stale_ = false;
     if (options_.renderTo == "none") return;   // frames for captureNext only
-    encoder_ = openPipe(command);
+    encoder_.reset(openPipe(command));
     if (!encoder_) throw std::runtime_error("Could not start FFmpeg for " + options_.renderTo);
     writer_ = std::thread([this] { writerLoop(); });
     std::fprintf(stderr, "Framaleon live: rendering off screen to %s (%ux%u, %s fps, h264_nvenc QP %d)\n",
@@ -211,11 +203,11 @@ void Presenter::writerLoop() {
         writerChanged_.notify_all();
         // Vblanks in between showed the previous frame again.
         for (int64_t v = lastVblank + 1; lastVblank >= 0 && v < frame.first; ++v) {
-            std::fwrite(last.data(), 1, last.size(), encoder_);
+            std::fwrite(last.data(), 1, last.size(), encoder_.get());
             ++framesRepeated_;
             ++framesWritten_;
         }
-        std::fwrite(frame.second.data(), 1, frame.second.size(), encoder_);
+        std::fwrite(frame.second.data(), 1, frame.second.size(), encoder_.get());
         ++framesWritten_;
         lastVblank = frame.first;
         last = std::move(frame.second);
@@ -238,17 +230,17 @@ void Presenter::encode(InFlight& slot) {
         const std::string command = "ffmpeg -hide_banner -loglevel error -y -f rawvideo -pix_fmt rgb24 -s " +
                                     std::to_string(extent_.width) + "x" + std::to_string(extent_.height) +
                                     " -i - -frames:v 1 " + shellQuoted(path);
-        if (FILE* file = png ? openPipe(command) : std::fopen(path.c_str(), "wb")) {
-            if (!png) std::fprintf(file, "P6\n%u %u\n255\n", extent_.width, extent_.height);
+        const std::unique_ptr<FILE, int (*)(FILE*)> file(png ? openPipe(command) : std::fopen(path.c_str(), "wb"),
+                                                         png ? closePipe : std::fclose);
+        if (file) {
+            if (!png) std::fprintf(file.get(), "P6\n%u %u\n255\n", extent_.width, extent_.height);
             std::vector<uint8_t> rgb(size_t(extent_.width) * extent_.height * 3);
             for (size_t i = 0, n = size_t(extent_.width) * extent_.height; i < n; ++i) {
                 rgb[3 * i] = pixels[4 * i + 2];
                 rgb[3 * i + 1] = pixels[4 * i + 1];
                 rgb[3 * i + 2] = pixels[4 * i];
             }
-            std::fwrite(rgb.data(), 1, rgb.size(), file);
-            if (png) closePipe(file);
-            else std::fclose(file);
+            std::fwrite(rgb.data(), 1, rgb.size(), file.get());
         }
         captures_.pop_front();
     }
@@ -269,6 +261,8 @@ void Presenter::encode(InFlight& slot) {
     lock.unlock();
     writerChanged_.notify_all();
 }
+
+void Presenter::PipeCloser::operator()(FILE* pipe) const { closePipe(pipe); }
 
 Presenter::~Presenter() {
     {
@@ -294,8 +288,9 @@ Presenter::~Presenter() {
         }
         writerChanged_.notify_all();
         if (writer_.joinable()) writer_.join();
-        if (encoder_ && closePipe(encoder_) != 0) std::fprintf(stderr, "Framaleon live: FFmpeg failed writing %s\n",
-                                                            options_.renderTo.c_str());
+        if (encoder_ && closePipe(encoder_.release()) != 0) {
+            std::fprintf(stderr, "Framaleon live: FFmpeg failed writing %s\n", options_.renderTo.c_str());
+        }
         std::fprintf(stderr, "Framaleon live: wrote %lld video frames (%lld repeats of a vblank without a new "
                      "frame) to %s\n", (long long)framesWritten_, (long long)framesRepeated_, options_.renderTo.c_str());
         for (VkFramebuffer framebuffer : framebuffers_) vkDestroyFramebuffer(device_, framebuffer, nullptr);
@@ -344,7 +339,7 @@ void Presenter::createSwapchain() {
     const VkPhysicalDevice physical = context_.physical();
     const VkSurfaceKHR surface = context_.surface();
     VkSurfaceCapabilitiesKHR caps{};
-    check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    checkVk(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
     if (format_ == VK_FORMAT_UNDEFINED) {
         uint32_t count = 0;
         vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, &count, nullptr);
@@ -420,7 +415,7 @@ void Presenter::createSwapchain() {
     info.presentMode = mode;
     info.clipped = VK_TRUE;
     info.oldSwapchain = old;
-    check(vkCreateSwapchainKHR(device_, &info, nullptr, &swapchain_), "vkCreateSwapchainKHR");
+    checkVk(vkCreateSwapchainKHR(device_, &info, nullptr, &swapchain_), "vkCreateSwapchainKHR");
     if (old) vkDestroySwapchainKHR(device_, old, nullptr);
 
     uint32_t count = 0;
@@ -434,7 +429,7 @@ void Presenter::createSwapchain() {
         view.format = format_;
         view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         VkImageView created = VK_NULL_HANDLE;
-        check(vkCreateImageView(device_, &view, nullptr, &created), "vkCreateImageView");
+        checkVk(vkCreateImageView(device_, &view, nullptr, &created), "vkCreateImageView");
         views_.push_back(created);
         VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         framebuffer.renderPass = renderPass_;
@@ -444,11 +439,11 @@ void Presenter::createSwapchain() {
         framebuffer.height = extent_.height;
         framebuffer.layers = 1;
         VkFramebuffer made = VK_NULL_HANDLE;
-        check(vkCreateFramebuffer(device_, &framebuffer, nullptr, &made), "vkCreateFramebuffer");
+        checkVk(vkCreateFramebuffer(device_, &framebuffer, nullptr, &made), "vkCreateFramebuffer");
         framebuffers_.push_back(made);
         VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         VkSemaphore rendered = VK_NULL_HANDLE;
-        check(vkCreateSemaphore(device_, &semaphore, nullptr, &rendered), "vkCreateSemaphore");
+        checkVk(vkCreateSemaphore(device_, &semaphore, nullptr, &rendered), "vkCreateSemaphore");
         rendered_.push_back(rendered);
     }
     candidates_ = 0;
@@ -634,7 +629,7 @@ void Presenter::endFrame(const PresentContent& content) {
         return;
     }
     if (result == VK_SUBOPTIMAL_KHR) stale_ = true;
-    else check(result, "vkAcquireNextImageKHR");
+    else checkVk(result, "vkAcquireNextImageKHR");
     acquireMs_ = offscreen_ ? 0 : (hostSeconds() - acquireStart) * 1e3;
     if (!waitForPresent_ && !pastTiming_ && !offscreen_) {
         // Without present wait, a free image marks the vblank.
@@ -752,7 +747,7 @@ void Presenter::endFrame(const PresentContent& content) {
                              0, nullptr);
     }
     if (queries_) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries_, query + 2);
-    check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
+    checkVk(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
 
     const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -767,7 +762,7 @@ void Presenter::endFrame(const PresentContent& content) {
     submit.pCommandBuffers = &cmd;
     drawnAt_ = hostSeconds();
     drawnFor_ = target_;
-    check(vkQueueSubmit(queue_, 1, &submit, slot.fence), "vkQueueSubmit");
+    checkVk(vkQueueSubmit(queue_, 1, &submit, slot.fence), "vkQueueSubmit");
     slot.submitted = true;
     slot.presentId = id;
     if (offscreen_) {
@@ -839,7 +834,7 @@ void Presenter::endFrame(const PresentContent& content) {
     stats_.cpuMs = row.cpuMs;
     ++stats_.presents;
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) stale_ = true;
-    else check(result, "vkQueuePresentKHR");
+    else checkVk(result, "vkQueuePresentKHR");
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
         rows_[id].shown = true;   // never shown
     } else {
@@ -864,9 +859,9 @@ PresentStats Presenter::stats() const {
     if (fit_.valid() && fit_.count() >= 30) stats.fittedHz = 1.0 / fit_.period();
     std::vector<double> recent(intervals_.begin(), intervals_.end());
     if (!recent.empty()) {
-        stats.intervalP50 = percentileMs(recent, 0.5);
+        stats.intervalP50 = percentile(recent, 0.5) * 1e3;
         if (stats.intervalP50 > 0) stats.measuredHz = 1e3 / stats.intervalP50;
-        stats.intervalP99 = percentileMs(recent, 0.99);
+        stats.intervalP99 = percentile(recent, 0.99) * 1e3;
     }
     return stats;
 }

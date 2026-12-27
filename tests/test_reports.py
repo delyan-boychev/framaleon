@@ -2,24 +2,26 @@
 """Reports: nothing leaves the app without a yes, and nothing private ever does. A server on this computer receives them."""
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import tempfile
 import time
 import unittest
-from pathlib import Path
 
 from tests.test_live import LAVAPIPE, LIVE, clean_env, make_clip
 from tests.test_report_post import Server
 
 ROOT = Path(__file__).resolve().parents[1]
-YES = "reports.answered=1\n"
+QUESTION = "2"   # ReportChoice::kQuestion
+YES = f"reports.answered={QUESTION}\n"
 CLIP = "Annas private clip.mp4"
+CARD = ROOT / "build/libframaleon-fake-v4l2.so"
 
 
 @unittest.skipUnless(LIVE.is_file(), "framaleon-live not built (needs SDL3 and FFmpeg development files)")
 class ReportTests(unittest.TestCase):
-    def play(self, url, config="", script="4 wait\n", after=1, marker=None, options=(), clip=True, env=None):
+    def play(self, url, config="", script="4 wait\n", after=1, marker=None, options=(), clip=True, env=None, card=False):
         """Runs the app off screen. Returns its saved settings, its messages, its exit code and the marker left."""
         with tempfile.TemporaryDirectory() as temp:
             video, settings, demo = Path(temp) / CLIP, Path(temp) / "live.cfg", Path(temp) / "keys.txt"
@@ -31,8 +33,8 @@ class ReportTests(unittest.TestCase):
             if marker is not None:
                 running.write_text(marker)
             result = subprocess.run(
-                [str(LIVE), "--config", str(settings), "--input", str(video), "--process-size", "320x180", "--method",
-                 "repeat", "--loop", "--render-size", "1280x720", "--render-to", "none", "--seconds", "20",
+                [str(LIVE), "--config", str(settings), *([] if card else ["--input", str(video), "--loop"]), "--process-size",
+                 "320x180", "--method", "repeat", "--render-size", "1280x720", "--render-to", "none", "--seconds", "20",
                  "--demo-script", str(demo), *options],
                 capture_output=True, text=True, timeout=300,
                 env=clean_env(LAVAPIPE.is_file()) | {"FRAMALEON_REPORT_URL": url, "FRAMALEON_REPORT_AFTER": str(after)} | (env or {}))
@@ -43,7 +45,7 @@ class ReportTests(unittest.TestCase):
         with Server() as server:
             saved, _, code, _ = self.play(server.url, marker="999999999\nit broke\n")
             self.assertEqual((code, server.got), (0, []))
-            self.assertNotEqual(saved.get("reports.answered"), "1")
+            self.assertNotEqual(saved.get("reports.answered"), QUESTION)
 
     def test_send_nothing(self):
         for script in ("1 click Send nothing (Esc)\n4 wait\n", "1 key Escape\n4 wait\n",
@@ -53,10 +55,10 @@ class ReportTests(unittest.TestCase):
                 self.assertNotIn("no widget", log)
                 self.assertEqual((code, server.got), (0, []))
                 self.assertEqual([saved["reports." + key] for key in ("answered", "problems", "speed", "computer")],
-                                 ["1", "0", "0", "0"])
+                                 [QUESTION, "0", "0", "0"])
 
     def test_only_the_ticked_parts_are_sent(self):
-        for box, parts in (("Speed", {"settings", "speed"}), ("My computer", {"computer"})):
+        for box, parts in (("Speed", {"settings", "state", "speed"}), ("My computer", {"computer"})):
             with self.subTest(box=box), Server() as server:
                 saved, log, _, _ = self.play(server.url, script=f"1 click {box}\n2 click Share what I ticked\n5 wait\n")
                 self.assertNotIn("no widget", log)
@@ -70,8 +72,9 @@ class ReportTests(unittest.TestCase):
         with Server() as server:
             saved, log, *_ = self.play(server.url, script="1 click Share all three\n4 wait\n")
             self.assertNotIn("no widget", log)
-            self.assertEqual([saved["reports." + key] for key in ("answered", "problems", "speed", "computer")], ["1"] * 4)
-            self.assertEqual(set(server.got[0][1]), {"code", "version", "system", "settings", "speed", "computer"})
+            self.assertEqual([saved["reports." + key] for key in ("answered", "problems", "speed", "computer")], [QUESTION, "1", "1", "1"])
+            self.assertEqual(set(server.got[0][1]), {"code", "version", "system", "settings", "state", "speed",
+                                                      "computer"})
 
     def test_nothing_private_is_sent(self):
         config = YES + "reports.problems=1\nreports.speed=1\nreports.computer=1\n"
@@ -90,7 +93,7 @@ class ReportTests(unittest.TestCase):
             report = server.got[0][1]
         worker = (ROOT / "server/worker.js").read_text()
         privacy = (ROOT / "PRIVACY.md").read_text()
-        for part in ("settings", "speed", "computer"):
+        for part in ("settings", "state", "speed", "computer"):
             for name in report[part]:
                 self.assertRegex(worker, rf"\b{name}\b")
                 self.assertIn(f"`{name}`", privacy)
@@ -124,8 +127,70 @@ class ReportTests(unittest.TestCase):
             *_, marker = self.play(server.url, config, marker=f"{os.getpid()}\n")
             self.assertEqual((server.got, marker), ([], f"{os.getpid()}\n"))
 
+    def test_a_crash_report_tells_the_last_action(self):
+        """Killed after a change of the settings, the app reports at the next start what it was doing."""
+        config = YES + "reports.problems=1\n"
+        with tempfile.TemporaryDirectory() as temp, Server() as server:
+            video, settings, demo = Path(temp) / CLIP, Path(temp) / "live.cfg", Path(temp) / "keys.txt"
+            running = Path(temp) / "live.cfg.running"
+            make_clip(video, "320x180", 30, 2)
+            settings.write_text(config)
+            demo.write_text("1 key H\n30 wait\n")
+            app = subprocess.Popen(
+                [str(LIVE), "--config", str(settings), "--input", str(video), "--process-size", "320x180", "--method", "repeat",
+                 "--loop", "--render-size", "1280x720", "--render-to", "none", "--seconds", "60",
+                 "--demo-script", str(demo)],
+                stderr=subprocess.DEVNULL, env=clean_env(LAVAPIPE.is_file()) | {"FRAMALEON_REPORT_URL": server.url})
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline and "changed" not in (running.read_text() if running.exists() else ""):
+                time.sleep(0.1)
+            app.kill()
+            app.wait()
+            marker = running.read_text()
+            self.assertIn("last_action=changed hud_protection", marker)
+            self.play(server.url, config, marker=re.sub(r"^\d+", "999999999", marker))
+            self.assertEqual([report["problem"] for _, report in server.got], ["The app did not close normally"])
+            state = server.got[0][1]["state"]
+            self.assertEqual((state["last_action"], state["full_screen"]), ("changed hud_protection", False))
+
+    def test_a_card_that_stops_for_a_while(self):
+        config = YES + "reports.speed=1\n"
+        with Server() as server:
+            self.play(server.url, config, script="9 wait\n", after=5, options=("--fake-capture", "unplug=2,back=1"))
+            self.assertEqual(len(server.got), 1)
+            state, speed = server.got[0][1]["state"], server.got[0][1]["speed"]
+        self.assertEqual((state["picture_now"], state["picture_stops"], state["picture_stop_reason"]), ("running", 1, "unplugged"))
+        self.assertLessEqual(state["picture_stopped_s"], 3)
+        self.assertGreater(speed["game_fps"], 5)
+        self.assertLess(speed["delay_ms"], 1000)
+
+    @unittest.skipUnless(CARD.is_file(), "the fake card is for Linux")
+    def test_a_problem_that_goes_away(self):
+        """It is sent once, with the time it took. When it stays, it is sent at the end."""
+        with tempfile.TemporaryDirectory() as temp:
+            frames = Path(temp) / "frames"
+            frames.write_bytes(bytes([90]) * (320 * 180 * 3 // 2) * 4)
+            for busy, solved in ((3, True), (9999, False)):
+                with self.subTest(busy=busy), Server() as server:
+                    self.play(server.url, YES + "reports.problems=1\n", after=600, card=True, script="6 wait\n", env={
+                        "LD_PRELOAD": str(CARD), "FAKE_V4L2": f"NV12:320x180:{frames}", "FAKE_V4L2_FAULTS": f"busy={busy}"})
+                    self.assertEqual(len(server.got), 1)
+                    report = server.got[0][1]
+                    self.assertEqual(report["problem"], "<name>: in use by another program")
+                    self.assertEqual("solved_after_s" in report["state"], solved)
+                    self.assertEqual(report["state"]["picture_now"], "in use by another program")
+
+    def test_asked_again_when_reports_hold_more(self):
+        config = "reports.answered=1\nreports.problems=1\nreports.speed=1\nreports.computer=1\n"
+        with Server() as server:
+            saved, *_ = self.play(server.url, config)
+            self.assertEqual(server.got, [])   # the old yes does not count
+            saved, log, *_ = self.play(server.url, config, script="1 click Share all three\n4 wait\n")
+            self.assertNotIn("no widget", log)   # and the boxes are empty again
+            self.assertEqual((saved["reports.answered"], len(server.got)), (QUESTION, 1))
+
     def test_the_question_after_a_crash(self):
-        marker = "999999999\nit broke\n"
+        marker = "999999999\nit broke\nlast_action=changed sync\n"
         for script, sent, problems, ask in (
                 ("5 wait\n", 0, "0", "1"), ("3 key Escape\n5 wait\n", 0, "0", "1"),
                 ("3 click Send this report\n6 wait\n", 1, "0", "1"),
@@ -138,7 +203,7 @@ class ReportTests(unittest.TestCase):
                 self.assertEqual((saved["reports.problems"], saved["reports.ask"]), (problems, ask))
                 self.assertIn("asked", saved["reports.today"])
                 if sent:
-                    self.assertEqual(set(server.got[0][1]), {"code", "version", "system", "problem", "settings"})
+                    self.assertEqual(set(server.got[0][1]), {"code", "version", "system", "problem", "settings", "state"})
                     self.assertEqual(server.got[0][1]["problem"], "The app stopped: it broke")
 
     def test_the_settings_turn_the_question_on_and_off(self):

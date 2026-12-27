@@ -9,7 +9,6 @@ extern "C" {
 
 #include <algorithm>
 #include <cstring>
-#include <memory>
 #include <stdexcept>
 
 namespace framaleon::live {
@@ -18,8 +17,6 @@ FrameConverter::FrameConverter(uint32_t width, uint32_t height, int threads)
     : width_(width), height_(height), threads_(threads) {
     if (width % 2 || height % 2) throw std::runtime_error("The processing size must be even");
 }
-
-FrameConverter::~FrameConverter() { sws_freeContext(sws_); }
 
 void FrameConverter::convert(const AVFrame& source, Frame& output) {
     // The "J" formats are the plain ones with full range.
@@ -49,22 +46,21 @@ void FrameConverter::convert(const AVFrame& source, Frame& output) {
     }
     if (!sws_ || sourceWidth_ != source.width || sourceHeight_ != source.height || sourceFormat_ != format ||
         sourceFull_ != full) {
-        sws_freeContext(sws_);
-        sws_ = sws_alloc_context();
-        if (sws_) {
-            av_opt_set_int(sws_, "srcw", source.width, 0);
-            av_opt_set_int(sws_, "srch", source.height, 0);
-            av_opt_set_int(sws_, "src_format", format, 0);
-            av_opt_set_int(sws_, "src_range", full, 0);   // or it takes a plain copy for enough
-            av_opt_set_int(sws_, "dstw", w, 0);
-            av_opt_set_int(sws_, "dsth", h, 0);
-            av_opt_set_int(sws_, "dst_format", AV_PIX_FMT_NV12, 0);
-            av_opt_set_int(sws_, "sws_flags", SWS_BICUBIC, 0);
-            av_opt_set_int(sws_, "threads", threads_, 0);
+        SwsContext* const sws = sws_alloc_context();
+        sws_.reset(sws);
+        if (sws) {
+            av_opt_set_int(sws, "srcw", source.width, 0);
+            av_opt_set_int(sws, "srch", source.height, 0);
+            av_opt_set_int(sws, "src_format", format, 0);
+            av_opt_set_int(sws, "src_range", full, 0);   // or it takes a plain copy for enough
+            av_opt_set_int(sws, "dstw", w, 0);
+            av_opt_set_int(sws, "dsth", h, 0);
+            av_opt_set_int(sws, "dst_format", AV_PIX_FMT_NV12, 0);
+            av_opt_set_int(sws, "sws_flags", SWS_BICUBIC, 0);
+            av_opt_set_int(sws, "threads", threads_, 0);
         }
-        if (!sws_ || sws_init_context(sws_, nullptr, nullptr) < 0) {
-            sws_freeContext(sws_);
-            sws_ = nullptr;
+        if (!sws || sws_init_context(sws, nullptr, nullptr) < 0) {
+            sws_.reset();
             throw std::runtime_error("swscale cannot convert this video");
         }
         sourceWidth_ = source.width;
@@ -73,7 +69,7 @@ void FrameConverter::convert(const AVFrame& source, Frame& output) {
         sourceFull_ = full;
     }
     const int matrix = source.colorspace == AVCOL_SPC_UNSPECIFIED ? SWS_CS_DEFAULT : int(source.colorspace);
-    sws_setColorspaceDetails(sws_, sws_getCoefficients(matrix), full,
+    sws_setColorspaceDetails(sws_.get(), sws_getCoefficients(matrix), full,
                              sws_getCoefficients(SWS_CS_ITU709), 0, 0, 1 << 16, 1 << 16);
     if (w != int(W) || h != int(H)) {
         std::memset(luma, 16, size_t(W) * H);
@@ -83,11 +79,10 @@ void FrameConverter::convert(const AVFrame& source, Frame& output) {
     uint8_t* const planes[4] = {luma + size_t(y) * W + x, chroma + size_t(y / 2) * W + x, nullptr, nullptr};
     const int strides[4] = {int(W), int(W), 0, 0};
     if (threads_ <= 1) {
-        sws_scale(sws_, source.data, source.linesize, 0, source.height, planes, strides);
+        sws_scale(sws_.get(), source.data, source.linesize, 0, source.height, planes, strides);
         return;
     }
-    const auto free = [](AVFrame* frame) { av_frame_free(&frame); };
-    const std::unique_ptr<AVFrame, decltype(free)> target(av_frame_alloc(), free);
+    const MediaPtr<AVFrame> target = newFrame();
     target->width = w;
     target->height = h;
     target->format = AV_PIX_FMT_NV12;
@@ -97,7 +92,7 @@ void FrameConverter::convert(const AVFrame& source, Frame& output) {
     }
     // swscale takes a reference to the target, so it needs an owner. The memory stays the output's.
     target->buf[0] = av_buffer_create(output.data(), output.size(), [](void*, uint8_t*) {}, nullptr, 0);
-    if (!target->buf[0] || sws_scale_frame(sws_, target.get(), &source) < 0) {
+    if (!target->buf[0] || sws_scale_frame(sws_.get(), target.get(), &source) < 0) {
         throw std::runtime_error("swscale could not convert a frame");
     }
 }

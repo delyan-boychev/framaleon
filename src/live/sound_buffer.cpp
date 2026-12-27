@@ -66,9 +66,9 @@ void SoundBuffer::read(float* out, size_t frames, double wanted, double now) {
     for (size_t i = 0; i < frames; ++i, ++position_, ++before_) {
         gain_ = there(position_) ? std::min(1.0f, gain_ + kFade) : 0.0f;
         beforeGain_ = there(before_) ? std::max(0.0f, beforeGain_ - kFade) : 0.0f;
-        const float *const now = at(position_), *const before = at(before_);
+        const float *const after = at(position_), *const before = at(before_);
         for (int c = 0; c < kSoundChannels; ++c) {
-            out[i * kSoundChannels + size_t(c)] = gain_ * now[c] + beforeGain_ * before[c];
+            out[i * kSoundChannels + size_t(c)] = gain_ * after[c] + beforeGain_ * before[c];
         }
     }
 }
@@ -83,12 +83,13 @@ void SoundBuffer::clear() {
 
 std::string matchSoundDevice(const std::vector<std::string>& devices, const std::string& soundName,
                              const std::string& cardName) {
-    // Letters and digits only. V4L2 repeats names as "Name: Name" and cuts them short.
+    if (!soundName.empty() && std::find(devices.begin(), devices.end(), soundName) != devices.end()) return soundName;
+    // Letters and digits only, in any script. V4L2 repeats names as "Name: Name" and cuts them short.
     const auto plain = [](const std::string& text) {
         std::string out;
         for (char c : text) {
             if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out += c;
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c & 0x80) out += c;
         }
         return out;
     };

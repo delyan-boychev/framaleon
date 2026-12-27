@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "rife/interpolator.h"
 
+#include "vk/result.h"
 #include "vk/shader.h"
 
 #include <algorithm>
@@ -68,10 +69,6 @@ GemmShape gemmShape(uint32_t tiles, uint32_t channels, bool tuned) {
 
 // Tiles per workgroup of the Winograd transforms. 16 stays within the limits every Vulkan device guarantees.
 constexpr uint32_t kStageTiles = 16;
-
-void check(VkResult result, const char* what) {
-    if (result != VK_SUCCESS) throw std::runtime_error(std::string(what) + " failed: " + std::to_string(int(result)));
-}
 
 // The nearest FP16 number. Weights are far below its limit of 65504.
 uint32_t toHalf(double value) {
@@ -279,14 +276,14 @@ Interpolator::Interpolator(VkContext& context, std::shared_ptr<const Weights> we
     VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     layoutInfo.bindingCount = uint32_t(bindings.size());
     layoutInfo.pBindings = bindings.data();
-    check(vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &setLayout_), "vkCreateDescriptorSetLayout");
+    checkVk(vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &setLayout_), "vkCreateDescriptorSetLayout");
     const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, kPushBytes};
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pipelineLayoutInfo.setLayoutCount = 1;
     pipelineLayoutInfo.pSetLayouts = &setLayout_;
     pipelineLayoutInfo.pushConstantRangeCount = 1;
     pipelineLayoutInfo.pPushConstantRanges = &push;
-    check(vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout_), "vkCreatePipelineLayout");
+    checkVk(vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout_), "vkCreatePipelineLayout");
     const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBufferBindings * kMaxSets},
                                           {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * kMaxSets},
                                           {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kMaxSets}};
@@ -294,11 +291,11 @@ Interpolator::Interpolator(VkContext& context, std::shared_ptr<const Weights> we
     poolInfo.maxSets = kMaxSets;
     poolInfo.poolSizeCount = uint32_t(std::size(sizes));
     poolInfo.pPoolSizes = sizes;
-    check(vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool_), "vkCreateDescriptorPool");
+    checkVk(vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool_), "vkCreateDescriptorPool");
     VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     samplerInfo.magFilter = samplerInfo.minFilter = VK_FILTER_LINEAR;   // synthesize.comp filters; others use texelFetch
     samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    check(vkCreateSampler(device, &samplerInfo, nullptr, &sampler_), "vkCreateSampler");
+    checkVk(vkCreateSampler(device, &samplerInfo, nullptr, &sampler_), "vkCreateSampler");
 
     const Model& model = weights_->shapes();
     const VkDeviceSize pixels = VkDeviceSize(netWidth_) * netHeight_;
@@ -382,7 +379,7 @@ VkDescriptorSet Interpolator::imageSet(std::initializer_list<Binding> buffers, c
     allocation.descriptorSetCount = 1;
     allocation.pSetLayouts = &setLayout_;
     VkDescriptorSet set;
-    check(vkAllocateDescriptorSets(context_.device(), &allocation, &set), "vkAllocateDescriptorSets");
+    checkVk(vkAllocateDescriptorSets(context_.device(), &allocation, &set), "vkAllocateDescriptorSets");
     std::vector<VkDescriptorBufferInfo> bufferInfo;
     bufferInfo.reserve(buffers.size());
     std::vector<VkDescriptorImageInfo> imageInfo;

@@ -500,7 +500,9 @@ void Ui::refreshDevices() {
     if (deviceScan_.valid() || now - scannedAt_ < 2) return;
     scannedAt_ = now;
     deviceScan_ = std::async(std::launch::async, [] {
-        return Devices{listCaptureDevices(), Sound::inputs(), Sound::outputs()};
+        Devices found{listCaptureDevices(), Sound::inputs(), Sound::outputs()};
+        SDL_CleanupTLS();   // SDL cannot do it for a thread that is not its own
+        return found;
     });
 }
 
@@ -537,7 +539,10 @@ void Ui::drawInputTab(Engine& engine, UiActions& actions) {
         nameCombo("From", input.sound.input, {{"Automatic", ""}, {"None", "none"}}, devices_.inputs);
     }
     nameCombo("To", input.sound.output, {{"The system's choice", ""}}, devices_.outputs);
-    if (!sound_.problem.empty()) note(kAmber, "No sound: " + sound_.problem);
+    if (!sound_.problem.empty()) {
+        note(kAmber, "No sound: " + sound_.problem);
+        if (!sound_.page.empty() && ImGui::Button("Open the system's settings")) SDL_OpenURL(sound_.page.c_str());
+    }
     else if (!sound_.playing) note(kGrey, live_.capturing ? "No sound yet" : "This file has no sound");
     float percent = input.sound.volume * 100;
     if (ImGui::SliderFloat(field("Volume", 10).c_str(), &percent, 0, 100, "%.0f%%", ImGuiSliderFlags_AlwaysClamp)) {
@@ -605,8 +610,10 @@ bool Ui::drawReportChoice() {
         note(kGrey, what);
         ImGui::Unindent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
     };
-    box("Problems", reportEdit_.problems, "Crashes and errors, such as a capture card that does not open, with the settings used.");
-    box("Speed", reportEdit_.speed, "Frame rates, the graphics card's time, the delay and late frames, with the settings used.");
+    box("Problems", reportEdit_.problems, "Crashes and errors, such as a capture card that does not open, with the settings used and "
+                                          "what the app was doing.");
+    box("Speed", reportEdit_.speed, "Frame rates, the graphics card's time, the delay and lost or late frames, with the settings "
+                                    "used and how often the picture stopped.");
     box("My computer", reportEdit_.computer,
         "System, processor, memory, graphics card and driver, screen, and the capture card's model.");
     return changed;
@@ -703,7 +710,9 @@ void Ui::endQuestionText() {
 void Ui::drawReportQuestion(UiActions& actions) {
     if (!beginQuestion("Help improve Framaleon?", 2)) return;
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted("Choose what you want to share. You can change this at any time in the settings.");
+    ImGui::TextUnformatted(reporter_->choice().answered > 0
+                               ? "Reports can now say more about problems, so we ask you again. Choose what you want to share."
+                               : "Choose what you want to share. You can change this at any time in the settings.");
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
     if (drawReportChoice()) reportMadeAt_ = -1e9;
@@ -742,8 +751,8 @@ void Ui::answerCrash(bool send, UiActions& actions) {
 void Ui::drawCrashQuestion(UiActions& actions) {
     if (!beginQuestion("Framaleon did not close normally", 4)) return;
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted("Something went wrong last time. Send a report, to help fix it? It holds the error "
-                           "and your settings.");
+    ImGui::TextUnformatted("Something went wrong last time. Send a report, to help fix it? It holds the error, "
+                           "your settings and what the app was doing.");
     ImGui::Spacing();
     ImGui::TextUnformatted("Never sent: gameplay, pictures, sound, file names or your name.");
     ImGui::PopTextWrapPos();

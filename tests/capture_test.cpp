@@ -4,7 +4,7 @@
 //   framaleon-capture-test                          the checks that need no video; exit status 0 when all pass
 //   framaleon-capture-test COUNT W H [RANGE]        read COUNT frames from the first card and write them to stdout as
 //                                                   NV12, with one line per frame and per change of state on stderr
-#include "live/capture.h"
+#include "live/card_source.h"
 #include "live/host_clock.h"
 #include "live/pacing.h"
 #include "live/sound.h"
@@ -106,6 +106,44 @@ void soundNames() {
     check(matchSoundDevice(devices, "", "USB3. 0 capture: USB3. 0 captur") == devices[1], "sound: also by the card's name");
     check(matchSoundDevice(devices, "", "Other card").empty() && matchSoundDevice(devices, "", "").empty(),
           "sound: never someone else's");
+    const std::vector<std::string> cyrillic = {"\u041c\u0438\u043a\u0440\u043e\u0444\u043e\u043d", "\u0417\u0432\u0443\u043a"};
+    check(matchSoundDevice(cyrillic, cyrillic[1], "") == cyrillic[1] &&
+              matchSoundDevice(cyrillic, "", "\u0417\u0432\u0443\u043a: 1") == cyrillic[1], "sound: names in any script");
+
+    const auto choose = [](const std::vector<SoundInput>& inputs, const char* container, const char* model) {
+        const SoundInput* const input = chooseSoundInput(inputs, container, model);
+        return input ? input->name : std::string();
+    };
+    const SoundInput microphone{"Microphone", "", "ven_8086&dev_a0c8"}, card{"Card", "{1}", "vid_534d&pid_2109"},
+        twin{"Twin", "{2}", "vid_534d&pid_2109"};
+    SoundInput off = card;
+    off.off = true;
+    check(choose({microphone, twin, card}, "{1}", "vid_534d&pid_2109") == "Card", "sound: the input in the same device");
+    check(choose({microphone, card}, "", "vid_534d&pid_2109") == "Card", "sound: else the only one of the same model");
+    check(choose({microphone, twin, card}, "", "vid_534d&pid_2109").empty(), "sound: not one of two");
+    check(choose({microphone, card}, "", "").empty() && choose({microphone}, "{1}", "vid_534d&pid_2109").empty(),
+          "sound: never the microphone");
+    check(chooseSoundInput({microphone, off}, "{1}", "")->off, "sound: found although it is turned off");
+}
+
+void kinds() {
+    using enum DeviceKind;
+    check(kindOf("HD Pro Webcam C920", "046d", true) == Webcam && kindOf("Integrated Camera: Integrated C", "", false) == Webcam &&
+              kindOf("Elgato Facecam", "0fd9", true) == Webcam, "card: webcams are known by their names");
+    check(kindOf("USB3. 0 capture", "", false) == Card && kindOf("Cam Link 4K", "0fd9", true) == Card &&
+              kindOf("USB Video", "534d", true) == Card, "card: capture cards by their names and makers");
+    check(kindOf("HD USB Camera", "1234", true) == Webcam && kindOf("USB Video", "1234", false) == Unknown,
+          "card: anything else by its exposure and focus");
+
+    const auto order = [](const char* chosen, const char* previous) {
+        std::string text;
+        for (const Search& search : searches(chosen, previous)) {
+            text += search.name.empty() ? (search.kind == Card ? "card " : "unknown ") : search.name + " ";
+        }
+        return text;
+    };
+    check(order("Mine", "Last") == "Mine " && order("", "Last") == "Last card unknown " && order("", "") == "card unknown ",
+          "card: a chosen one or nothing; else the last one, cards, unknown ones");
 }
 
 // Plays through a device whose clock is off, in blocks that come unevenly, with SDL's whole-hertz playback rates.
@@ -174,6 +212,122 @@ void soundJump() {
     check(usual > 0 && change < usual + 1.0 / 240, "sound: no click when the display delay changes", change);
 }
 
+// A card without a system behind it, for what all systems share.
+class TestCard : public CardSource {
+public:
+    TestCard() : CardSource({}, 1920, 1080) {}
+    bool read(Frame&, FrameStamp&) override { return ready(); }
+    using CardSource::gotFrame, CardSource::lose, CardSource::noFrame, CardSource::ready;
+
+    std::vector<CaptureDevice> devices;
+    std::string failure;   // of every card
+    bool allowed = true;
+    int tries = 0, closed = 0;
+
+private:
+    bool isOpen() const override { return open_; }
+    bool openCard(Attempt& search) override {
+        ++tries;
+        if (!allowed) {
+            search.denied("not allowed", "a page");
+            return false;
+        }
+        for (const Search& step : search.steps) {
+            for (const CaptureDevice& device : devices) {
+                if (!search.wants(step, device)) continue;
+                if (failure.empty()) {
+                    useMode(modeFor(device, search.settings), {});
+                    opened(device);
+                    return open_ = true;
+                }
+                search.failed(device, failure);
+            }
+        }
+        return false;
+    }
+    void closeCard() override {
+        closed += open_;
+        open_ = false;
+    }
+    bool open_ = false;
+};
+
+void sharedByAllSystems() {
+    const std::vector<CaptureMode> modes = {{1920, 1080, 60, 1, PixelFormat::Nv12}};
+    const auto device = [&](const char* name, const char* id, DeviceKind kind) {
+        CaptureDevice made;
+        made.name = name;
+        made.id = id;
+        made.modes = modes;
+        made.kind = kind;
+        return made;
+    };
+    TestCard card;
+    card.devices = {device("Face camera", "1", DeviceKind::Webcam)};
+    check(!card.ready() && card.status().state == CaptureState::Lost && card.status().problem == noCardText("Face camera"),
+          "card: a webcam is left alone, and named");
+    card.devices.push_back(device("Odd device", "2", DeviceKind::Unknown));
+    card.devices.push_back(device("Game card", "3", DeviceKind::Card));
+    card.failure = "in use";
+    check(!card.ready() && card.status().problem == "Odd device: in use" && card.status().tried == "Odd device",
+          "card: every device that fits is tried");
+    card.allowed = false;
+    check(!card.ready() && card.status().state == CaptureState::Denied && card.status().page == "a page",
+          "card: refused, with the page that helps");
+    const int tries = card.tries;
+    card.ready();
+    check(card.tries == tries, "card: a refused one is not tried all the time");
+    card.allowed = true;
+    card.failure.clear();
+    CaptureSettings chosen;
+    chosen.range = "full";
+    chosen.device = "3";
+    card.configure(chosen);
+    const bool opened = card.ready();   // at once, without the wait for a refused one
+    CaptureStatus status = card.status();
+    check(opened && status.device == "Game card" && status.state == CaptureState::Waiting && status.problem.empty() &&
+              status.page.empty() && status.colors.full, "card: a new choice opens it, and the message goes");
+    chosen.range = "limited";
+    card.configure(chosen);
+    check(card.ready() && !card.closed && !card.status().colors.full, "card: other colours do not open it again");
+
+    double now = hostSeconds();
+    FrameStamp stamp = card.gotFrame(now - 0.01, now, now);
+    check(stamp.restart && stamp.time == now - 0.01 && card.status().state == CaptureState::Running, "card: the first frame");
+    stamp = card.gotFrame(now + 3.0 / 60 - 0.01, now + 3.0 / 60, now + 3.0 / 60);
+    check(!stamp.restart && stamp.sequence == 3 && card.status().missing == 2, "card: lost frames are counted by the time",
+          double(stamp.sequence));
+    stamp = card.gotFrame(now + 4.0 / 60 - 0.01, now + 4.0 / 60, now + 4.0 / 60, 5);
+    check(stamp.sequence == 8 && card.status().missing == 6, "card: or by the card's own counter", double(stamp.sequence));
+    for (const double wrong : {std::nan(""), 0.0, now + 9, now - 9}) {
+        now += 1.0 / 60;
+        stamp = card.gotFrame(wrong, now + 0.1, now + 0.1);
+        check(stamp.time == now + 0.1, "card: a wrong time from the driver is not used", wrong);
+    }
+    now += 0.1;
+    card.noFrame(now + 0.05);
+    check(card.status().state == CaptureState::Running, "card: one late frame is no lost signal");
+    card.noFrame(now + 1);
+    check(card.status().state == CaptureState::NoFrames && !card.closed, "card: no signal");
+    card.noFrame(now + 4);
+    check(card.closed == 1, "card: opened afresh when there is none for long");
+    check(card.ready() && card.status().state == CaptureState::NoFrames, "card: still none until a frame comes");
+    now = hostSeconds();
+    check(card.gotFrame(now, now, now).restart && card.status().state == CaptureState::Running, "card: and then the clock restarts");
+    card.lose("unplugged");
+    status = card.status();
+    check(status.state == CaptureState::Lost && status.problem == "unplugged" && status.page.empty(), "card: unplugged");
+    // It opens, but stops before its first frame, again and again.
+    while (!card.ready()) {}
+    card.lose("broken");
+    while (!card.ready()) {}
+    check(card.status().problem == "broken" && card.status().state == CaptureState::Lost, "card: a message that stays");
+    now = hostSeconds();
+    card.gotFrame(now, now, now);
+    check(card.status().problem.empty(), "card: until a frame comes");
+    card.stop();
+}
+
 int readFrames(int argc, char** argv) {
     const int count = std::atoi(argv[1]);
     CaptureSettings settings;
@@ -202,6 +356,8 @@ int main(int argc, char** argv) {
     colors();
     slips();
     soundNames();
+    kinds();
+    sharedByAllSystems();
     soundSync();
     soundJump();
     std::printf("%d of %d checks passed\n", checks - failures, checks);

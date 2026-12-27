@@ -18,7 +18,6 @@ import subprocess
 import sys
 import tempfile
 
-
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = ("framaleon-live", "framaleon-worker", "framaleon-doctor")
 SUMMARY = "Shows 30 fps console games at 60 fps"

@@ -13,23 +13,13 @@ extern "C" {
 
 namespace framaleon::live {
 
-CapturedPicture::CapturedPicture() : picture_(av_frame_alloc()) {
-    if (!picture_) throw std::bad_alloc();
-}
-
-CapturedPicture::~CapturedPicture() {
-    avcodec_free_context(&jpeg_);
-    av_packet_free(&packet_);
-    av_frame_free(&picture_);
-}
-
 const AVFrame* CapturedPicture::read(const CaptureMode& mode, const CaptureColors& colors, uint8_t* data, size_t bytes,
                                      int stride) {
-    av_frame_unref(picture_);
+    av_frame_unref(picture_.get());
     if (!(mode.format == PixelFormat::Mjpeg ? decodeJpeg(data, bytes) : wrap(mode, data, bytes, stride))) return nullptr;
     picture_->colorspace = colors.bt709 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M;
     picture_->color_range = colors.full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
-    return picture_;
+    return picture_.get();
 }
 
 bool CapturedPicture::wrap(const CaptureMode& mode, uint8_t* data, size_t bytes, int stride) {
@@ -58,19 +48,18 @@ bool CapturedPicture::wrap(const CaptureMode& mode, uint8_t* data, size_t bytes,
 
 bool CapturedPicture::decodeJpeg(const uint8_t* data, size_t bytes) {
     if (!jpeg_) {
-        jpeg_ = avcodec_alloc_context3(avcodec_find_decoder(AV_CODEC_ID_MJPEG));
-        packet_ = av_packet_alloc();
-        if (!jpeg_ || !packet_) throw std::bad_alloc();
+        jpeg_.reset(avcodec_alloc_context3(avcodec_find_decoder(AV_CODEC_ID_MJPEG)));
+        if (!jpeg_) throw std::bad_alloc();
         jpeg_->thread_count = 1;   // more threads would hold frames back
         jpeg_->log_level_offset = 16;   // damaged frames are skipped quietly
-        if (avcodec_open2(jpeg_, nullptr, nullptr) < 0) throw std::runtime_error("Could not open the MJPEG decoder");
+        if (avcodec_open2(jpeg_.get(), nullptr, nullptr) < 0) throw std::runtime_error("Could not open the MJPEG decoder");
     }
     // The decoder reads a little past the end, so it gets a padded copy.
-    if (av_new_packet(packet_, int(bytes)) < 0) return false;
+    if (av_new_packet(packet_.get(), int(bytes)) < 0) return false;
     std::memcpy(packet_->data, data, bytes);
-    const bool sent = avcodec_send_packet(jpeg_, packet_) == 0;
-    av_packet_unref(packet_);
-    return sent && avcodec_receive_frame(jpeg_, picture_) == 0;
+    const bool sent = avcodec_send_packet(jpeg_.get(), packet_.get()) == 0;
+    av_packet_unref(packet_.get());
+    return sent && avcodec_receive_frame(jpeg_.get(), picture_.get()) == 0;
 }
 
 } // namespace framaleon::live

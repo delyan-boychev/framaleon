@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <sstream>
-#include <stdexcept>
+#include <stdexcept>   // NOLINT(misc-include-cleaner): for systems without capture cards
 #include <tuple>
 
 namespace framaleon::live {
@@ -84,8 +84,64 @@ CaptureColors captureColors(const CaptureSettings& settings, const CaptureMode& 
     return colors;
 }
 
+DeviceKind kindOf(const std::string& name, const std::string& maker, bool camera) {
+    std::string lower;
+    for (char c : name) lower += char(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    const auto has = [&](const char* word) { return lower.find(word) != std::string::npos; };
+    for (const char* word : {"webcam", "facetime", "integrated", "built-in", "virtual cam", "facecam", "streamcam", "lifecam",
+                             "live streamer cam", "kiyo", "brio"}) {
+        if (has(word)) return DeviceKind::Webcam;
+    }
+    for (const char* word : {"capture", "hdmi", "cam link"}) {
+        if (has(word)) return DeviceKind::Card;
+    }
+    // MacroSilicon (most cheap cards), Elgato, AVerMedia, Hauppauge, Magewell, ezcap, EVGA, Genki, Epiphan.
+    for (const char* card : {"534d", "345f", "0fd9", "07ca", "2040", "2935", "32ed", "3842", "298f", "2b77"}) {
+        if (maker == card) return DeviceKind::Card;
+    }
+    return camera ? DeviceKind::Webcam : DeviceKind::Unknown;
+}
+
+std::string noCardText(const std::string& webcam) {
+    if (webcam.empty()) return "no capture card found";
+    return "no capture card found. " + webcam + " looks like a webcam, so it is only used if you choose it";
+}
+
+std::vector<Search> searches(const std::string& chosen, const std::string& previous) {
+    if (!chosen.empty()) return {{chosen}};
+    std::vector<Search> found;
+    if (!previous.empty()) found.push_back({previous});
+    found.push_back({"", DeviceKind::Card});
+    found.push_back({"", DeviceKind::Unknown});
+    return found;
+}
+
+const SoundInput* chooseSoundInput(const std::vector<SoundInput>& inputs, const std::string& container,
+                                   const std::string& model) {
+    for (const bool off : {false, true}) {
+        for (const SoundInput& input : inputs) {
+            if (input.off == off && !container.empty() && input.container == container) return &input;
+        }
+        const auto sameModel = [&](const SoundInput& input) {
+            return input.off == off && !model.empty() && input.model == model;
+        };
+        // With two cards of one model, nothing tells whose sound it is.
+        if (std::count_if(inputs.begin(), inputs.end(), sameModel) == 1) {
+            return &*std::find_if(inputs.begin(), inputs.end(), sameModel);
+        }
+    }
+    return nullptr;
+}
+
+#if !defined(__APPLE__) && !defined(_WIN32)
+Access cameraAccess() { return Access::Unknown; }
+Access microphoneAccess() { return Access::Unknown; }
+#endif
+
 #if !defined(__linux__) && !defined(__APPLE__) && !defined(_WIN32)
 std::vector<CaptureDevice> listCaptureDevices() { return {}; }
+
+CardSound findCardSound(const std::string&) { return {}; }
 
 std::unique_ptr<CaptureSource> openCapture(const CaptureSettings&, uint32_t, uint32_t) {
     throw std::runtime_error("Capture cards are only supported on Linux, macOS and Windows");

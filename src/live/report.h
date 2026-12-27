@@ -19,7 +19,7 @@ namespace framaleon::live {
 // What the user agreed to share.
 struct ReportChoice {
     // Raise it when reports get something new to hold, so that everyone is asked again.
-    static constexpr int kQuestion = 1;
+    static constexpr int kQuestion = 2;
     int answered = 0;   // the question answered last; 0: none
     bool problems = false, speed = false, computer = false;
     bool open() const { return answered < kQuestion; }
@@ -32,7 +32,7 @@ using ReportFields = std::vector<std::pair<std::string, ReportValue>>;
 
 struct Report {
     std::string problem;   // what went wrong, or ""
-    ReportFields settings, speed, computer;
+    ReportFields settings, state, speed, computer;   // state: what the app was doing
 };
 
 // The report as JSON, with only the chosen parts. `code` names it, so that its sender can delete it.
@@ -78,6 +78,9 @@ public:
     size_t sent() const;
     std::string status() const;   // about the last deletion, or ""
 
+    // Waits until everything is sent, but no longer than this.
+    void finish(double seconds);
+
     // Whether write() has something new for the settings file.
     bool takeChanged();
     void write(std::map<std::string, std::string>& config) const;
@@ -97,26 +100,29 @@ private:
     ReportChoice choice_;
     bool ask_ = true;   // about a crash
     mutable std::mutex mutex_;
-    std::condition_variable wake_;
+    std::condition_variable wake_, idle_;
     std::deque<Job> jobs_;
     std::map<std::string, int64_t> codes_;   // of the reports the server has, and the day they were sent
     int64_t day_ = 0;
     std::vector<std::string> today_;         // what was sent or asked on day_
     std::string status_;
-    bool changed_ = false, stopping_ = false;
+    bool changed_ = false, stopping_ = false, sending_ = false;
     std::thread thread_;
 };
 
 // A file that is there while the app runs. One left behind means that the app did not close normally.
 class RunMarker {
 public:
-    // Returns what the last run left behind: "" when it closed normally. secrets: for cleanMessage.
-    std::string start(const std::string& path, const std::vector<std::string>& secrets);
+    // Returns what the last run left behind: no problem when it closed normally. secrets: for cleanMessage.
+    Report start(const std::string& path, const std::vector<std::string>& secrets);
+    void doing(const ReportFields& state);     // for the report, should this run end now
     void failed(const std::string& message);   // what ended this run
     void closed();
 
 private:
-    std::string path_;
+    void write() const;
+
+    std::string path_, message_, state_;
     std::vector<std::string> secrets_;
 };
 

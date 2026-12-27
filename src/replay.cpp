@@ -86,7 +86,7 @@ void replay(const ReplayConfig& config, FramePtr first, const ReadFrame& read, c
                 std::optional<Anchor> right;
                 if (kind != FrameChange::Duplicate) {
                     right.emplace(tick, std::make_shared<const Frame>(std::move(next)));
-                    next.resize(first->size());
+                    next = Frame(first->size());
                 }
                 {
                     std::lock_guard lock(shared.mutex);

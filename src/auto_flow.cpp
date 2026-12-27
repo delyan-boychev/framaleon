@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "auto_flow.h"
 
-#include "resources.h"
+#include "elapsed.h"
 #include "enhance/hud_net.h"
+#include "percentile.h"
+#include "resources.h"
 #include "vk/resources.h"
 
 #include <algorithm>
@@ -15,11 +17,6 @@
 namespace framaleon {
 
 namespace {
-using Clock = std::chrono::steady_clock;
-
-double msSince(Clock::time_point started) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - started).count();
-}
 
 // A gradient with blocky noise. The moved copy makes the HUD guard see motion everywhere, its slowest case.
 std::vector<uint8_t> pattern(uint32_t width, uint32_t height, int dx, int dy) {
@@ -41,10 +38,6 @@ std::vector<uint8_t> pattern(uint32_t width, uint32_t height, int dx, int dy) {
     return pixels;
 }
 
-double median(std::vector<double> values) {
-    std::sort(values.begin(), values.end());
-    return values[values.size() / 2];
-}
 } // namespace
 
 std::string AutoFlow::describe() const {
@@ -144,7 +137,7 @@ AutoFlow chooseAutoFlow(VkContext& context, const std::shared_ptr<const rife::We
                 ++id;
                 const auto started = Clock::now();
                 submit();
-                const double wall = msSince(started);
+                const double wall = elapsedMs(started);
                 uint64_t stamps[2] = {};
                 if (!queries || vkGetQueryPoolResults(context.device(), queries, 0, 2, sizeof stamps, stamps, 8,
                                                       VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS) {
@@ -155,7 +148,7 @@ AutoFlow chooseAutoFlow(VkContext& context, const std::shared_ptr<const rife::We
             // Warm up first: the GPU's clocks drop while it idles.
             const auto started = Clock::now();
             const double warmMs = warm ? 100 : 300;
-            for (int i = 0; i < (software ? 1 : 200) && (i < 2 || msSince(started) < warmMs); ++i) pair();
+            for (int i = 0; i < (software ? 1 : 200) && (i < 2 || elapsedMs(started) < warmMs); ++i) pair();
             warm = true;
             std::vector<double> times;
             for (int i = 0; i < runs; ++i) times.push_back(pair());

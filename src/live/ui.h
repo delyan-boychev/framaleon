@@ -153,7 +153,8 @@ public:
         reporter_ = reporter;
         askReports_ = ask;
         makeReport_ = std::move(make);
-        reportEdit_ = reporter->choice();
+        // Asked again, the boxes are empty again: an old yes does not count for what is new.
+        if (!reporter->choice().open()) reportEdit_ = reporter->choice();
     }
     // Asks whether to send this report about the last run.
     void askAboutCrash(Report report) { crash_ = std::move(report); }
@@ -192,6 +193,7 @@ private:
     void requestQuit(UiActions& actions);
     void drawDetailed(const VkContext& context, const Presenter& presenter, Engine* engine);
     void drawNotice();
+    bool noticeHasButton() const;
     // ui_settings.cpp
     UiActions drawSettings(Engine* engine, bool fullscreen);
     void drawPictureTab(Engine& engine, UiActions& actions);

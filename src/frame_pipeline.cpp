@@ -2,15 +2,17 @@
 #include "frame_pipeline.h"
 
 #include "auto_flow.h"
+#include "elapsed.h"
 #include "resources.h"
 #include "rife/model.h"
 #include "vk/capabilities.h"
+#include "vk/result.h"
 #include "vram_estimate.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <chrono>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
@@ -19,15 +21,6 @@
 namespace framaleon {
 
 namespace {
-using Clock = std::chrono::steady_clock;
-
-double elapsedMs(Clock::time_point started) {
-    return std::chrono::duration<double, std::milli>(Clock::now() - started).count();
-}
-
-void checkVk(VkResult result, const char* operation) {
-    if (result != VK_SUCCESS) throw std::runtime_error(std::string(operation) + " failed: " + std::to_string(int(result)));
-}
 
 VkBufferImageCopy copyRegion(const ImageRes& image, size_t offset) {
     VkBufferImageCopy region{};

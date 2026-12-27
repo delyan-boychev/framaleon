@@ -5,8 +5,9 @@ CREATE TABLE IF NOT EXISTS reports (
     version TEXT NOT NULL,
     system TEXT NOT NULL,
     problem TEXT,
-    settings TEXT,             -- these three as JSON
+    settings TEXT,             -- these four as JSON
     speed TEXT,
-    computer TEXT
+    computer TEXT,
+    state TEXT
 );
 CREATE INDEX IF NOT EXISTS reports_day ON reports (day);

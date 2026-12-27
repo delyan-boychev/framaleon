@@ -1,0 +1,22 @@
+# The Python style, checked by scripts/lint.py.
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+extend-exclude = ["third_party"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "C4", "SIM", "PIE", "RET", "PERF", "PLE", "PLW", "RUF"]
+ignore = [
+    "B905",      # zip() of lists that have the same length anyway
+    "E731",      # short lambdas with a name
+    "PLW1510",   # we look at the exit status ourselves
+    "RUF001",    # the sign in 1920×1080
+    "RUF005", "RUF007", "RUF012",
+    "SIM905",    # the list of files in check_repo.py
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B023", "E741"]   # the functions made in loops are used right there
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true

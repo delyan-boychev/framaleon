@@ -110,6 +110,9 @@ struct Kernel::State {
     std::map<std::vector<uint64_t>, VkDescriptorSet> sets;
     Image placeholder2d, placeholder3d, placeholderStorage;
 
+    State() = default;
+    State(const State&) = delete;
+    State& operator=(const State&) = delete;
     ~State() {
         const VkDevice device = context->device();
         context->destroy(pipeline);

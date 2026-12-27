@@ -16,7 +16,6 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-
 ROOT = Path(__file__).resolve().parent
 FFMPEG = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror"]
 
@@ -78,7 +77,7 @@ def motion_detail(value):
 
 def round_to(value, step):
     """The nearest multiple of step, rounding halves up like the C++ side."""
-    return int(math.floor(value / step + .5)) * step
+    return math.floor(value / step + .5) * step
 
 
 def resolve_flow(spec, width, height):
@@ -843,7 +842,7 @@ def output_options(parser):
     parser.add_argument("--rate-control", choices=("constqp", "vbr", "cbr"), default="constqp",
                         help="constqp: constant quantizer (--qp; CRF for libx264); vbr or cbr: --bitrate "
                              "(default: constqp)")
-    parser.add_argument("--qp", type=int, choices=range(0, 52), metavar="0-51",
+    parser.add_argument("--qp", type=int, choices=range(52), metavar="0-51",
                         help="quantizer for --rate-control constqp (default: 16)")
     parser.add_argument("--bitrate", type=number(.1, 1000), help="Mbit/s for --rate-control vbr or cbr")
 

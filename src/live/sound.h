@@ -3,6 +3,7 @@
 // corrected by playing slightly faster or slower, large ones by a jump.
 #pragma once
 
+#include "live/capture.h"
 #include "live/clock_model.h"
 
 #include <atomic>
@@ -73,8 +74,14 @@ private:
 struct SoundStatus {
     std::string input, output;   // the devices in use
     std::string problem;         // why there is no sound, or ""
+    std::string tried;           // the input opened last: reports leave names out
+    std::string page;            // the page of the system's settings that helps, or ""
     bool playing = false;
     double errorMs = 0;
+};
+
+struct StreamDeleter {
+    void operator()(SDL_AudioStream* stream) const;
 };
 
 class Sound {
@@ -102,7 +109,8 @@ private:
     void readFile();
     void record(SDL_AudioStream* stream);
     void play(SDL_AudioStream* stream, int bytes);
-    void setProblem(const std::string& problem);
+    void setProblem(const std::string& problem, const std::string& page = {});
+    std::string cardInput(const std::string& cardId, const std::string& cardName, bool recheck);
 
     Engine& engine_;
     const std::string file_;
@@ -115,13 +123,18 @@ private:
     SoundStatus status_;
     SoundBuffer buffer_;
     LineFit recorded_{LineFit::Config{1.0 / kSoundRate}};   // recording: when each frame arrived
+    bool heard_ = false;       // recording: there was more than silence
     double shownDelay_ = 0;    // how far what is heard now lies behind the source
     double outputDelay_ = 0;   // from giving SDL a frame until it is heard, seconds
     std::vector<float> block_;
     std::ofstream log_;
-    SDL_AudioStream* input_ = nullptr;
-    SDL_AudioStream* output_ = nullptr;
+    std::unique_ptr<SDL_AudioStream, StreamDeleter> input_, output_;
     uint32_t inputDevice_ = 0, outputDevice_ = 0;
+    // Which input is the card's own. Belongs to the thread.
+    std::string soundCard_;
+    CardSound cardSound_;
+    double lookedAt_ = 0, missingSince_ = 0, allowedAt_ = 0;
+    bool blocked_ = false;   // the microphone is not allowed
     std::thread thread_, fileThread_;
 };
 

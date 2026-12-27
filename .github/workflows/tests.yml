@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main, release/v1]
+    branches: [main, dev, release/v1]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -44,6 +44,25 @@ jobs:
           git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=HEAD~1
           git cat-file -e "$BEFORE^{commit}" 2>/dev/null && COMMITS=$BEFORE..HEAD || COMMITS=HEAD   # the first commit
           python3 scripts/check_repo.py --commits "$COMMITS"
+
+  linters:
+    name: Linters
+    if: ${{ !inputs.windows }}
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 30
+    steps:
+      - run: >
+          apt-get update && apt-get install -y ca-certificates git build-essential clang-tidy cmake ninja-build pkg-config
+          glslang-tools libvulkan-dev ffmpeg libsdl3-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
+          libswresample-dev python3 python3-venv
+      - uses: actions/checkout@v7
+      - run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 -m venv /opt/ruff
+          /opt/ruff/bin/pip install ruff==0.17.8
+          python3 scripts/build.py --jobs 4
+          PATH=$PATH:/opt/ruff/bin python3 scripts/lint.py --jobs 4
 
   server:
     name: Report server
@@ -103,7 +122,7 @@ jobs:
           test -z "$(cat validation/*.log)"
 
   sanitizers:
-    name: Address and undefined behaviour sanitizers
+    name: Memory errors, leaks and undefined behaviour
     if: ${{ !inputs.windows }}
     runs-on: ubuntu-latest
     container: debian:13
@@ -114,8 +133,8 @@ jobs:
       CFLAGS: -fsanitize=address,undefined -fno-sanitize-recover=undefined -O1
       CXXFLAGS: -fsanitize=address,undefined -fno-sanitize-recover=undefined -O1
       LDFLAGS: -fsanitize=address,undefined
-      # The tests preload a fake capture card, and drivers leak at exit.
-      ASAN_OPTIONS: detect_leaks=0:verify_asan_link_order=0
+      # The tests preload a fake capture card.
+      ASAN_OPTIONS: detect_leaks=1:verify_asan_link_order=0
       UBSAN_OPTIONS: print_stacktrace=1
     steps:
       - run: >
@@ -160,3 +179,16 @@ jobs:
           build/framaleon-live.exe --version
       - name: Capture and reports
         run: python -m unittest --durations 5 tests.test_capture tests.test_report_post
+      - name: The camera and microphone permissions
+        run: |
+          $store = "HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore"
+          foreach ($value in "Allow", "Deny") {
+            foreach ($what in "webcam", "microphone") {
+              foreach ($key in "$store\$what", "$store\$what\NonPackaged") {
+                New-Item -Force $key | Out-Null
+                Set-ItemProperty $key Value $value
+              }
+            }
+            "== $value"
+            build/framaleon-live.exe --list-devices
+          }

@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "live/engine.h"
 
-#include "config.h"
 #include "live/fake_capture.h"
 #include "live/file_source.h"
 
 #include "interval_plan.h"
+#include "percentile.h"
 #include "vram_estimate.h"
-
-#include <imgui.h>
 
 #include <algorithm>
 #include <chrono>
@@ -46,18 +44,6 @@ UpscaleFilter upscaleFilter(const std::string& name) {
 
 const char* filterName(UpscaleFilter filter) {
     return filter == UpscaleFilter::Nis ? "NIS" : filter == UpscaleFilter::MetalFx ? "MetalFX" : "Lanczos";
-}
-
-double median(std::deque<double> values) {
-    if (values.empty()) return 0;
-    std::sort(values.begin(), values.end());
-    return values[values.size() / 2];
-}
-
-double percentile(std::deque<double> values, double fraction) {
-    if (values.empty()) return 0;
-    std::sort(values.begin(), values.end());
-    return values[std::min(values.size() - 1, size_t(fraction * double(values.size() - 1) + 0.5))];
 }
 
 void keep(std::deque<double>& values, double value, size_t count) {
@@ -849,8 +835,8 @@ void Engine::renderInterval(int64_t anchor, int64_t next, const OutputPlan& plan
         // Output ticks without a frame of their own repeat the one before.
         if (!plan.lead && plan.ticks > generated + 1) {
             const auto left = entries_.find(base);
-            const int64_t end = finished < generated ? int64_t(finished + 1) * plan.step : plan.ticks;
-            for (int64_t offset = published ? int64_t(done + 1) * plan.step : 1; offset < end; ++offset) {
+            const int64_t stop = finished < generated ? int64_t(finished + 1) * plan.step : plan.ticks;
+            for (int64_t offset = published ? int64_t(done + 1) * plan.step : 1; offset < stop; ++offset) {
                 if (offset % plan.step == 0 && offset / plan.step <= generated) continue;
                 const int64_t frame = std::min<int64_t>(offset / plan.step, generated);
                 if (frame > 0) publish(key(offset), slots[size_t(frame)], "hold");

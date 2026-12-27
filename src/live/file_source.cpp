@@ -4,6 +4,7 @@
 #include "live/file_source.h"
 
 #include "live/frame_converter.h"
+#include "live/media_ptr.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -38,26 +39,21 @@ std::string averror(int code) {
     av_strerror(code, text, sizeof(text));
     return text;
 }
-
-struct FrameDeleter {
-    void operator()(AVFrame* frame) const { av_frame_free(&frame); }
-};
-using FramePtr = std::unique_ptr<AVFrame, FrameDeleter>;
 } // namespace
 
 struct FileSource::State {
     explicit State(const FileSourceOptions& options) : converter(options.width, options.height) {}
 
     FrameConverter converter;
-    AVFormatContext* format = nullptr;
-    AVCodecContext* codec = nullptr;
-    AVPacket* packet = nullptr;
+    MediaPtr<AVFormatContext> format;
+    MediaPtr<AVCodecContext> codec;
+    MediaPtr<AVPacket> packet = newPacket();
     int stream = -1;
     AVRational inTb{}, outTb{};
     int64_t offset = 0;              // subtracted from timestamps (the file's start time, in inTb)
     // Up to two decoded frames with their time on the output grid.
     struct Pending {
-        FramePtr frame;
+        MediaPtr<AVFrame> frame;
         int64_t pts = 0;
         bool converted = false;
     };
@@ -68,40 +64,33 @@ struct FileSource::State {
     int64_t limit = -1;              // -t: ticks before the end, or -1
     bool draining = false, drained = false;
     Frame converted;                 // the front frame, converted
-
-    ~State() {
-        av_packet_free(&packet);
-        avcodec_free_context(&codec);
-        avformat_close_input(&format);
-    }
 };
 
 FileSource::FileSource(const FileSourceOptions& options) : options_(options), state_(std::make_unique<State>(options)) {
     State& s = *state_;
-    int result = avformat_open_input(&s.format, options.path.c_str(), nullptr, nullptr);
+    AVFormatContext* format = nullptr;
+    int result = avformat_open_input(&format, options.path.c_str(), nullptr, nullptr);
+    s.format.reset(format);
     if (result < 0) throw std::runtime_error("Could not open " + options.path + ": " + averror(result));
-    if ((result = avformat_find_stream_info(s.format, nullptr)) < 0) {
-        throw std::runtime_error("Could not read " + options.path + ": " + averror(result));
-    }
+    result = avformat_find_stream_info(s.format.get(), nullptr);
+    if (result < 0) throw std::runtime_error("Could not read " + options.path + ": " + averror(result));
     const AVCodec* decoder = nullptr;
-    s.stream = av_find_best_stream(s.format, AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
+    s.stream = av_find_best_stream(s.format.get(), AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
     if (s.stream < 0 || !decoder) throw std::runtime_error("No decodable video stream in " + options.path);
     AVStream* stream = s.format->streams[s.stream];
-    s.codec = avcodec_alloc_context3(decoder);
-    avcodec_parameters_to_context(s.codec, stream->codecpar);
+    s.codec.reset(avcodec_alloc_context3(decoder));
+    avcodec_parameters_to_context(s.codec.get(), stream->codecpar);
     s.codec->thread_count = std::max(1, options.threads);
     s.codec->pkt_timebase = stream->time_base;
-    if ((result = avcodec_open2(s.codec, decoder, nullptr)) < 0) {
-        throw std::runtime_error("Could not open the decoder: " + averror(result));
-    }
-    s.packet = av_packet_alloc();
+    result = avcodec_open2(s.codec.get(), decoder, nullptr);
+    if (result < 0) throw std::runtime_error("Could not open the decoder: " + averror(result));
     s.inTb = stream->time_base;
     s.outTb = AVRational{options.fpsDenominator, options.fpsNumerator};
     if (s.format->start_time != AV_NOPTS_VALUE) s.offset = av_rescale_q(s.format->start_time, AV_TIME_BASE_Q, s.inTb);
     if (options.start > 0) {
         const int64_t target = int64_t(options.start * AV_TIME_BASE) +
                                (s.format->start_time != AV_NOPTS_VALUE ? s.format->start_time : 0);
-        avformat_seek_file(s.format, -1, INT64_MIN, target, target, 0);
+        avformat_seek_file(s.format.get(), -1, INT64_MIN, target, target, 0);
         s.offset += av_rescale_q(int64_t(options.start * AV_TIME_BASE), AV_TIME_BASE_Q, s.inTb);
     }
     if (options.seconds > 0) {
@@ -151,8 +140,8 @@ bool FileSource::pull(Frame& frame) {
             return true;
         }
         if (s.drained) return false;
-        FramePtr decoded(av_frame_alloc());
-        int result = avcodec_receive_frame(s.codec, decoded.get());
+        MediaPtr<AVFrame> decoded = newFrame();
+        int result = avcodec_receive_frame(s.codec.get(), decoded.get());
         if (result == 0) {
             int64_t pts = decoded->best_effort_timestamp;
             if (pts == AV_NOPTS_VALUE) pts = s.lastPts == AV_NOPTS_VALUE ? 0 : s.lastPts + std::max<int64_t>(s.lastDuration, 1);
@@ -178,18 +167,18 @@ bool FileSource::pull(Frame& frame) {
         if (result != AVERROR(EAGAIN)) throw std::runtime_error("Decoding failed: " + averror(result));
         if (s.draining) throw std::runtime_error("Decoder stalled");
         for (;;) {
-            result = av_read_frame(s.format, s.packet);
+            result = av_read_frame(s.format.get(), s.packet.get());
             if (result < 0) {
-                avcodec_send_packet(s.codec, nullptr);
+                avcodec_send_packet(s.codec.get(), nullptr);
                 s.draining = true;
                 break;
             }
             if (s.packet->stream_index != s.stream) {
-                av_packet_unref(s.packet);
+                av_packet_unref(s.packet.get());
                 continue;
             }
-            result = avcodec_send_packet(s.codec, s.packet);
-            av_packet_unref(s.packet);
+            result = avcodec_send_packet(s.codec.get(), s.packet.get());
+            av_packet_unref(s.packet.get());
             if (result < 0 && result != AVERROR(EAGAIN)) throw std::runtime_error("Decoding failed: " + averror(result));
             break;
         }

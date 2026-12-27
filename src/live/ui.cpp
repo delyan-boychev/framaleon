@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "live/ui.h"
 #include "config.h"
+#include "live/ui.h"
 #include "live/ui_widgets.h"
 
 #include "vk/context.h"
@@ -10,12 +10,12 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
-#include <cstring>
-#include <cmath>
-#include <cstdlib>
-#include <cstdarg>
 #include <cfloat>
+#include <cmath>
+#include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <system_error>
@@ -310,8 +310,7 @@ OutputCost estimateOutputCost(const EngineSnapshot& snap, int multiple, double l
     }
     using Verdict = OutputCost::Verdict;
     if (multiple == 1) cost.verdict = Verdict::Ok;   // the default is always offered
-    else if (!fitsDisplay || !cost.known) cost.verdict = Verdict::Refuse;
-    else if (cost.headroom99 < kRefuseHeadroom) cost.verdict = Verdict::Refuse;
+    else if (!fitsDisplay || !cost.known || cost.headroom99 < kRefuseHeadroom) cost.verdict = Verdict::Refuse;
     else if (cost.headroom99 < kWarnHeadroom) cost.verdict = Verdict::Warn;
     return cost;
 }
@@ -581,7 +580,9 @@ void Ui::applyStress() {
         card.device = "USB3. 0 capture card with a rather long name: USB3. 0 captur";
         card.mode = "3840x2160@119.88 yuv420";
         card.skipped = card.missing = 99999;
-        card.problem = "no permission to use /dev/video63 (add yourself to the video group)";
+        card.problem = "Windows does not let this app use the camera, and a capture card counts as one. Turn on camera "
+                       "access for desktop apps; the picture then starts by itself";
+        card.page = kCameraPage;
     }
     present_.skipped = 99999;
     present_.missed = 99999;
@@ -603,7 +604,8 @@ void Ui::applyStress() {
     gpus_.entries = {{gpu + " (1)", "1", gpu, 0}, {gpu + " (2)", "2", gpu, 1}};
     gpus_.running = gpus_.automatic = 0;
     config_.gpuUuid = "2";
-    sound_ = SoundStatus{"", "", "the card's sound was not found; choose where it comes from", true, -99.9};
+    sound_ = SoundStatus{"", "", "the system does not let this app use the microphone, and a card's sound counts as one",
+                         "", kMicrophonePage, true, -99.9};
     const std::string card = live_.capture.device, speakers = "Navi 31 HDMI/DP Audio Digital Stereo (HDMI 2), monitor";
     input_ = InputConfig{{card, live_.capture.mode, "709", "limited"}, {card, speakers, 1, true, -200}};
 }
@@ -1008,7 +1010,7 @@ UiActions Ui::draw(const VkContext& context, const Presenter& presenter, Engine*
     refresh(presenter, engine, now);
     watchOutputBudget(engine, now, actions);
     if (test_.stress) applyStress();
-    const bool panel = settingsOpen_ || confirmQuit_ || askingReports() || askingCrash();
+    const bool panel = settingsOpen_ || confirmQuit_ || askingReports() || askingCrash() || noticeHasButton();
     const bool active =
         now - lastMouse_ < config_.autoHideSec || panel || ImGui::IsAnyItemActive() || test_.controls;
     const bool cursor = now - lastMouse_ < std::min(2.0f, config_.autoHideSec) || panel;
@@ -1100,10 +1102,14 @@ std::string captureText(const CaptureStatus& status) {
     case CaptureState::Waiting: return "Waiting for " + (status.device.empty() ? "a capture card" : status.device);
     case CaptureState::Running: return "Receiving " + status.mode;
     case CaptureState::NoFrames: return "No signal. Is the console on and connected?";
-    case CaptureState::Lost: return "No picture: " + status.problem;
+    case CaptureState::Lost:
     case CaptureState::Denied: return "No picture: " + status.problem;
     }
     return {};
+}
+
+bool Ui::noticeHasButton() const {
+    return engine_.capturing && engine_.capture.state == CaptureState::Denied && !engine_.capture.page.empty();
 }
 
 // Says why there is no picture, whatever the overlay's level.
@@ -1115,12 +1121,17 @@ void Ui::drawNotice() {
                             ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(0.85f);
     ImGui::Begin("##notice", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs |
-                     ImGuiWindowFlags_NoNav | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing |
-                     ImGuiWindowFlags_NoBringToFrontOnFocus);
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
+                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus | (noticeHasButton() ? 0 : ImGuiWindowFlags_NoInputs));
     ImGui::PushTextWrapPos(std::min(ImGui::GetFontSize() * 26, viewport->WorkSize.x * 0.8f));
     ImGui::TextUnformatted(captureText(engine_.capture).c_str());
-    ImGui::TextDisabled("F2 opens the settings: the card is chosen on the Input tab.");
+    if (noticeHasButton()) {
+        ImGui::Spacing();
+        if (ImGui::Button("Open the camera settings")) SDL_OpenURL(engine_.capture.page.c_str());
+    } else {
+        ImGui::TextDisabled("F2 opens the settings: the card is chosen on the Input tab.");
+    }
     ImGui::PopTextWrapPos();
     ImGui::End();
 }

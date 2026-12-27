@@ -1,5 +1,6 @@
 #pragma once
 
+#include "elapsed.h"
 #include "frame_io.h"
 
 #include <chrono>
@@ -12,7 +13,6 @@
 namespace framaleon {
 
 using FramePtr = std::shared_ptr<const Frame>;
-using Clock = std::chrono::steady_clock;
 
 struct ReplayConfig {
     int64_t fpsNumerator;

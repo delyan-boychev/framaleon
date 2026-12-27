@@ -25,16 +25,64 @@ struct CaptureMode {
     bool operator==(const CaptureMode&) const = default;
 };
 
+// Webcams look much like capture cards to the system. Automatic takes a card first, then an unknown device, never a webcam.
+enum class DeviceKind { Card, Unknown, Webcam };
+
 struct CaptureDevice {
     std::string id;     // what the system calls it (Linux: /dev/video0); may change when it is plugged in again
     std::string name;   // the card's own name
     std::string model;  // for reports: macOS names some devices after their owner. Empty: the name
     std::vector<CaptureMode> modes;
     std::string soundName;   // the sound card that belongs to it, or ""
+    DeviceKind kind = DeviceKind::Unknown;
 };
 
 // Every capture device with a mode Framaleon can read.
 std::vector<CaptureDevice> listCaptureDevices();
+
+// maker: its USB number, such as "534d", or "". camera: it is part of the computer, or its exposure or focus can be set.
+DeviceKind kindOf(const std::string& name, const std::string& maker, bool camera);
+std::string noCardText(const std::string& webcam);   // with the name of a webcam that was passed over, or ""
+
+// What to look for, in this order: the chosen card, or the last one, then any card and any unknown device.
+struct Search {
+    std::string name;   // or "": any of this kind
+    DeviceKind kind = DeviceKind::Card;
+};
+std::vector<Search> searches(const std::string& chosen, const std::string& previous);
+
+// Whether the system lets this app use a camera or a microphone. macOS and Windows treat a capture card as both.
+enum class Access { Allowed, Denied, Asking, Unknown };
+Access cameraAccess();
+Access microphoneAccess();
+
+// A sound input, and what tells which device it is part of.
+struct SoundInput {
+    std::string name;
+    std::string container;   // the same for all parts of one device, or ""
+    std::string model;       // the maker's and the product's number, or ""
+    bool off = false;        // turned off in the system's settings
+};
+// The input that belongs to a card, or null: the one in the same device, else the only one of the same model.
+const SoundInput* chooseSoundInput(const std::vector<SoundInput>& inputs, const std::string& container,
+                                   const std::string& model);
+
+struct CardSound {
+    std::string name;   // "" when the card has none, or the system has not found it yet
+    bool off = false;
+};
+CardSound findCardSound(const std::string& cardId);
+
+// Pages of the system's settings, for SDL_OpenURL.
+#ifdef _WIN32
+constexpr const char* kCameraPage = "ms-settings:privacy-webcam";
+constexpr const char* kMicrophonePage = "ms-settings:privacy-microphone";
+constexpr const char* kSoundPage = "ms-settings:sound";
+#else
+constexpr const char* kCameraPage = "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
+constexpr const char* kMicrophonePage = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+constexpr const char* kSoundPage = "x-apple.systempreferences:com.apple.preference.sound";
+#endif
 
 // What the user asked for: any of a size, a rate and a format, such as "1920x1080@120 mjpeg", "@50" or "nv12".
 struct ModeWish {
@@ -75,13 +123,15 @@ enum class CaptureState {
 
 struct CaptureStatus {
     CaptureState state = CaptureState::Waiting;
-    std::string device, soundName;   // the card in use, by name
+    std::string device, id;          // the card in use: CaptureDevice::name and id
     std::string model;               // CaptureDevice::model, or its name
     std::string mode;                // its mode's name
     CaptureColors colors;
     int64_t skipped = 0;    // frames passed over to stay at the newest one
     int64_t missing = 0;    // frames the card counted but did not deliver
     std::string problem;    // why the card cannot be used, or ""
+    std::string tried;      // the device named in the problem, or "": reports leave names out
+    std::string page;       // the page of the system's settings that helps, or ""
 };
 
 class CaptureSource : public VideoSource {

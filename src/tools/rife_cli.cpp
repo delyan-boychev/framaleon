@@ -7,8 +7,9 @@
 //     Reads frames from stdin and writes the frame halfway between each two of them to stdout.
 //   framaleon-rife pairs [--flow SPEC] MODEL_DIR WIDTH HEIGHT
 //     Reads records of TIMESTEP (float32), FIRST and SECOND from stdin and writes one frame per record.
-#include "resources.h"
+#include "percentile.h"
 #include "platform.h"
+#include "resources.h"
 #include "rife/interpolator.h"
 #include "rife/model.h"
 #include "vk/context.h"
@@ -38,16 +39,6 @@ std::vector<uint8_t> readFile(const std::string& path, size_t bytes) {
 void writeFile(const std::string& path, const void* data, size_t bytes) {
     std::ofstream file(path, std::ios::binary);
     if (!file.write(static_cast<const char*>(data), std::streamsize(bytes))) throw std::runtime_error("Cannot write " + path);
-}
-
-double median(std::vector<double> v) {
-    std::sort(v.begin(), v.end());
-    return v[v.size() / 2];
-}
-
-double percentile(std::vector<double> v, double fraction) {
-    std::sort(v.begin(), v.end());
-    return v[std::min(v.size() - 1, size_t(fraction * double(v.size())))];
 }
 
 constexpr VkImageUsageFlags kFrameUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |

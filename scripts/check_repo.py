@@ -15,7 +15,6 @@ import subprocess
 import sys
 import tempfile
 
-
 ROOT = Path(__file__).resolve().parents[1]
 # Every file that is not text. No recordings of games: tests and pictures use tests/make_scene.py's scenes.
 BINARY = """

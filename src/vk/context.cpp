@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -54,7 +55,7 @@ VkFormat srgbFormatOf(VkFormat format) {
 // FRAMALEON_VK_VALIDATION=<prefix> enables the Khronos validation layer and logs to <prefix>-<pid>.log.
 // Never stdout: that is the worker's frame pipe.
 std::mutex validationMutex;
-FILE* validationLog = nullptr;
+std::unique_ptr<FILE, int (*)(FILE*)> validationLog(nullptr, std::fclose);
 
 VKAPI_ATTR VkBool32 VKAPI_CALL logValidation(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
                                              VkDebugUtilsMessageTypeFlagsEXT types,
@@ -67,9 +68,9 @@ VKAPI_ATTR VkBool32 VKAPI_CALL logValidation(VkDebugUtilsMessageSeverityFlagBits
     const char* kind = (types & VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT) ? "performance"
                        : (types & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT) ? "validation"
                                                                                   : "general";
-    std::fprintf(validationLog, "%s %s [%s] %s\n\n", level, kind, data->pMessageIdName ? data->pMessageIdName : "-",
+    std::fprintf(validationLog.get(), "%s %s [%s] %s\n\n", level, kind, data->pMessageIdName ? data->pMessageIdName : "-",
                  data->pMessage ? data->pMessage : "");
-    std::fflush(validationLog);
+    std::fflush(validationLog.get());
     return VK_FALSE;
 }
 
@@ -202,7 +203,7 @@ bool VkContext::init(const ContextOptions& options, std::string& error) {
             std::lock_guard lock(validationMutex);
             if (!validationLog) {
                 const std::string path = std::string(validationPrefix) + "-" + std::to_string(processId()) + ".log";
-                validationLog = std::fopen(path.c_str(), "a");
+                validationLog.reset(std::fopen(path.c_str(), "a"));
             }
         }
         messengerInfo.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |

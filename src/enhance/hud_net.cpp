@@ -2,6 +2,7 @@
 #include "enhance/hud_net.h"
 
 #include "resources.h"
+#include "vk/result.h"
 #include "vk/shader.h"
 
 #include <algorithm>
@@ -29,10 +30,6 @@ constexpr uint32_t kPool = 4;    // the features' cells, in internal pixels
 constexpr float kGuard[4][2] = {{0.06f, 0.24f}, {0.10f, 0.30f}, {0.06f, 0.20f}, {0.06f, 0.24f}};
 constexpr float kRule[2][2] = {{0.02f, 0.04f}, {0.2f, 0.3f}};
 constexpr float kFloor = 0.05f;
-
-void check(VkResult result, const char* what) {
-    if (result != VK_SUCCESS) throw std::runtime_error(std::string(what) + " failed: " + std::to_string(int(result)));
-}
 
 uint32_t half(uint32_t size) { return (size + 1) / 2; }   // a 3x3 stride-2 convolution with padding 1
 
@@ -141,14 +138,14 @@ HudNet::HudNet(VkContext& context, const std::string& shaderDirectory, const std
     VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     layoutInfo.bindingCount = uint32_t(bindings.size());
     layoutInfo.pBindings = bindings.data();
-    check(vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &setLayout_), "vkCreateDescriptorSetLayout");
+    checkVk(vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &setLayout_), "vkCreateDescriptorSetLayout");
     const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, kPushBytes};
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pipelineLayoutInfo.setLayoutCount = 1;
     pipelineLayoutInfo.pSetLayouts = &setLayout_;
     pipelineLayoutInfo.pushConstantRangeCount = 1;
     pipelineLayoutInfo.pPushConstantRanges = &push;
-    check(vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout_), "vkCreatePipelineLayout");
+    checkVk(vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout_), "vkCreatePipelineLayout");
     const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBuffers * kMaxSets},
                                           {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSampled * kMaxSets},
                                           {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kStorage * kMaxSets}};
@@ -156,12 +153,12 @@ HudNet::HudNet(VkContext& context, const std::string& shaderDirectory, const std
     poolInfo.maxSets = kMaxSets;
     poolInfo.poolSizeCount = uint32_t(std::size(sizes));
     poolInfo.pPoolSizes = sizes;
-    check(vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool_), "vkCreateDescriptorPool");
+    checkVk(vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool_), "vkCreateDescriptorPool");
     // Only the RIFE warps need filtering; everything else uses texelFetch.
     VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     samplerInfo.magFilter = samplerInfo.minFilter = VK_FILTER_LINEAR;
     samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    check(vkCreateSampler(device, &samplerInfo, nullptr, &sampler_), "vkCreateSampler");
+    checkVk(vkCreateSampler(device, &samplerInfo, nullptr, &sampler_), "vkCreateSampler");
 
     loadWeights(weightsPath);
     const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
@@ -304,7 +301,7 @@ VkDescriptorSet HudNet::set(const std::vector<Binding>& buffers, const Images& i
     allocation.descriptorSetCount = 1;
     allocation.pSetLayouts = &setLayout_;
     VkDescriptorSet result;
-    check(vkAllocateDescriptorSets(context_.device(), &allocation, &result), "vkAllocateDescriptorSets");
+    checkVk(vkAllocateDescriptorSets(context_.device(), &allocation, &result), "vkAllocateDescriptorSets");
     std::vector<VkDescriptorBufferInfo> bufferInfo;
     bufferInfo.reserve(buffers.size());
     std::vector<VkDescriptorImageInfo> imageInfo;

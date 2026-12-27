@@ -3,6 +3,20 @@
 The versions follow [Semantic Versioning](https://semver.org): the first number changes when settings or command-line
 options stop working as before, the second for new features, the third for fixes.
 
+## 1.0.3 (not released yet)
+
+- Windows: when the capture card is not allowed, the app says why, and a button opens the right page of the settings. The
+  picture then starts by itself.
+- The capture card's sound is found more often: also when the system adds it later than the picture, and in Windows also by
+  the card's model. If it is turned off or not allowed, the app says so.
+- The app starts with a capture card when there are other cameras too, and never with a webcam. You can still choose one in
+  the settings.
+- Reports, if you share them, say more: whether the picture stopped and why, the sound, the permissions, frames the card lost,
+  the graphics card's time in parts, and the last thing done before a problem. Because this is new, the app asks again what
+  you want to share. [PRIVACY.md](PRIVACY.md) lists everything.
+- Reports measure the speed only while there is a picture.
+- Fixed: a report about a card or a sound device that did not open could hold the device's name.
+
 ## 1.0.2 (2026-12-27)
 
 - You can help by sharing reports about problems, speed and your computer. The app asks once, every box is empty, and it

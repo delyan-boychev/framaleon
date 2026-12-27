@@ -139,7 +139,10 @@ std::string reportJson(const Report& report, const ReportChoice& choice, const s
     if (choice.problems && !report.problem.empty()) {
         out += ",\n  \"problem\": " + quoted(report.problem.substr(0, kLongestText));
     }
-    if (choice.problems || choice.speed) addSection(out, "settings", report.settings);
+    if (choice.problems || choice.speed) {
+        addSection(out, "settings", report.settings);
+        addSection(out, "state", report.state);
+    }
     if (choice.speed) addSection(out, "speed", report.speed);
     if (choice.computer) addSection(out, "computer", report.computer);
     return out + "\n}\n";
@@ -320,7 +323,10 @@ void Reporter::sendUsual(const Report& report) {
     if (!usualDue()) return;
     Report usual = report;
     usual.problem.clear();
-    if (!choice_.speed) usual.settings.clear();
+    if (!choice_.speed) {
+        usual.settings.clear();
+        usual.state.clear();
+    }
     send(usual, choice_, "usual");
 }
 
@@ -375,10 +381,16 @@ bool Reporter::takeChanged() {
 void Reporter::run() {
     std::unique_lock lock(mutex_);
     while (true) {
-        wake_.wait(lock, [&] { return stopping_ || !jobs_.empty(); });
         if (stopping_) return;
+        sending_ = false;
+        if (jobs_.empty()) {
+            idle_.notify_all();
+            wake_.wait(lock, [&] { return stopping_ || !jobs_.empty(); });
+            if (stopping_) return;
+        }
         const Job job = std::move(jobs_.front());
         jobs_.pop_front();
+        sending_ = true;
         lock.unlock();
         const int answer = postJson(url_ + (job.code.empty() ? "/v1/delete" : "/v1/report"), job.body);
         lock.lock();
@@ -395,29 +407,61 @@ void Reporter::run() {
     }
 }
 
-std::string RunMarker::start(const std::string& path, const std::vector<std::string>& secrets) {
-    std::string left;
+void Reporter::finish(double seconds) {
+    std::unique_lock lock(mutex_);
+    idle_.wait_for(lock, std::chrono::duration<double>(seconds), [&] { return jobs_.empty() && !sending_; });
+}
+
+Report RunMarker::start(const std::string& path, const std::vector<std::string>& secrets) {
+    Report left;
     {
         std::ifstream in(path);
         long id = 0;
         if (in >> id) {
-            if (processRuns(id)) return "";   // another window of the app, which keeps its marker
+            if (processRuns(id)) return left;   // another window of the app, which keeps its marker
             in.ignore();
-            std::getline(in, left);
-            left = left.empty() ? "The app did not close normally" : "The app stopped: " + left;
+            std::string line;
+            std::getline(in, line);
+            left.problem = cleanMessage(line.empty() ? "The app did not close normally" : "The app stopped: " + line, secrets);
+            while (std::getline(in, line)) {
+                const size_t equals = line.find('=');
+                if (equals == std::string::npos) continue;
+                const std::string value = line.substr(equals + 1);
+                char* end = nullptr;
+                const double number = std::strtod(value.c_str(), &end);
+                ReportValue given = value;
+                if (value == "true" || value == "false") given = value == "true";
+                else if (!value.empty() && !*end) given = number;
+                left.state.emplace_back(line.substr(0, equals), given);
+            }
         }
     }
     path_ = path;
     secrets_ = secrets;
-    std::ofstream(path_) << processId() << '\n';
+    write();
     return left;
 }
 
+void RunMarker::write() const {
+    if (!path_.empty()) std::ofstream(path_) << processId() << '\n' << message_ << '\n' << state_;
+}
+
+void RunMarker::doing(const ReportFields& state) {
+    std::string lines;
+    for (const auto& [key, value] : state) {
+        const auto* const text = std::get_if<std::string>(&value);
+        const auto* const flag = std::get_if<bool>(&value);
+        lines += key + "=" + (text ? *text : flag ? (*flag ? "true" : "false") : number(std::get<double>(value))) + "\n";
+    }
+    if (lines == state_) return;
+    state_ = lines;
+    write();
+}
+
 void RunMarker::failed(const std::string& message) {
-    if (path_.empty()) return;
-    std::string line = cleanMessage(message, secrets_);
-    std::replace(line.begin(), line.end(), '\n', ' ');
-    std::ofstream(path_) << processId() << '\n' << line << '\n';
+    message_ = cleanMessage(message, secrets_);
+    std::replace(message_.begin(), message_.end(), '\n', ' ');
+    write();
 }
 
 void RunMarker::closed() {

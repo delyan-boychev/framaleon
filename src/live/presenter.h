@@ -23,13 +23,14 @@
 #include "vk/context.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <fstream>
 #include <functional>
 #include <map>
-#include <condition_variable>
-#include <cstdio>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -225,7 +226,10 @@ private:
     double clockStart_ = -1;              // host time of simulated vblank 0
     int64_t targetIndex_ = 0, assignedVblank_ = -1;
     std::deque<std::pair<uint64_t, int64_t>> pendingShow_;   // (id, simulated vblank) not yet passed
-    FILE* encoder_ = nullptr;
+    struct PipeCloser {
+        void operator()(FILE* pipe) const;
+    };
+    std::unique_ptr<FILE, PipeCloser> encoder_;
     std::thread writer_;
     std::mutex writerMutex_;
     std::condition_variable writerChanged_;

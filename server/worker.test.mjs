@@ -30,11 +30,12 @@ const send = async (path, body, method = "POST") => (await worker.fetch(new Requ
 test("keeps known fields only, and nothing about the sender", async () => {
     assert.equal(await send("/v1/report", {
         ...REPORT, name: "Anna", problem: "x".repeat(900), speed: { gpu_ms: 14.2, stalls: "many", place: "home" },
-        computer: { graphics_card: "GTX 1650", user: "anna" }, settings: ["odd"],
+        computer: { graphics_card: "GTX 1650", user: "anna" }, settings: ["odd"], state: { sound: "blocked", seat: "sofa" },
     }), 204);
     const [row] = rows();
     assert.deepEqual(JSON.parse(row.speed), { gpu_ms: 14.2 });
     assert.deepEqual(JSON.parse(row.computer), { graphics_card: "GTX 1650" });
+    assert.deepEqual(JSON.parse(row.state), { sound: "blocked" });
     assert.equal(row.settings, null);
     assert.equal(row.problem.length, 300);
     assert.doesNotMatch(JSON.stringify(row).toLowerCase(), /anna|203\.0|home/);

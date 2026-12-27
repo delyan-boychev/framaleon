@@ -18,6 +18,9 @@ struct FrameStamp {
 
 class VideoSource {
 public:
+    VideoSource() = default;
+    VideoSource(const VideoSource&) = delete;
+    VideoSource& operator=(const VideoSource&) = delete;
     virtual ~VideoSource() = default;
 
     // Waits for the next frame, as limited-range BT.709 NV12 at the processing size. Returns false at the end.

@@ -130,6 +130,13 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(len(stamps), 5)
         self.assertEqual(log.count("in use by another program"), 1, log)   # said once, not at every try
 
+    @unittest.skipIf(CARD.is_file(), "only Windows has this permission")
+    def test_a_card_that_windows_does_not_allow_yet(self):
+        path, _ = self.frames("NV12")
+        _, stamps, log = self.read("NV12", path, 5, "denied=2")
+        self.assertEqual(len(stamps), 5)   # it starts by itself once allowed
+        self.assertEqual(log.count("Windows does not let this app") + log.count("although Windows allows it"), 1, log)
+
 
 if __name__ == "__main__":
     unittest.main()

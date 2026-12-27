@@ -5,7 +5,8 @@
  *   FAKE_V4L2          FORMAT:WIDTHxHEIGHT:FILE, with the format as a fourcc (NV12, YUYV, MJPG) and the file holding
  *                      the frames back to back
  *   FAKE_V4L2_FAULTS   any of "bad=N" (every Nth buffer is marked as damaged), "short=N" (or cut short), "silent=N"
- *                      (no signal after N frames, for a second) and "unplug=N" (gone after N frames, for a second)
+ *                      (no signal after N frames, for a second), "unplug=N" (gone after N frames, for a second) and
+ *                      "busy=N" (another program uses it the first N times it is started)
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -31,7 +32,7 @@ static unsigned width, height;
 static unsigned char* data;
 static size_t frame_at[MAX_FRAMES + 1];
 static unsigned frame_count;
-static unsigned bad_every, short_every, silent_after, unplug_after;
+static unsigned bad_every, short_every, silent_after, unplug_after, busy;
 static double gone_until, silent_until;
 
 static struct {
@@ -85,6 +86,7 @@ static void setup(void) {
     short_every = fault("short");
     silent_after = fault("silent");
     unplug_after = fault("unplug");
+    busy = fault("busy");
 }
 
 static int fail(int error) {
@@ -216,6 +218,10 @@ int ioctl(int fd, unsigned long request, ...) {
     }
     case VIDIOC_DQBUF: return dequeue(argument);
     case VIDIOC_STREAMON:
+        if (busy) {
+            --busy;
+            return fail(EBUSY);
+        }
         started = now() + 0.1;
         sequence = 0;
         return 0;

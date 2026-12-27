@@ -3,7 +3,6 @@
 
 #include "config.h"
 
-#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <system_error>

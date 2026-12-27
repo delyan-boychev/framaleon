@@ -103,7 +103,7 @@ class Scene:
 
     def hud(self, image, time):
         w, h, u = self.width, self.height, self.unit
-        size = lambda value: int(round(value * u))
+        size = lambda value: round(value * u)
         text(image, size(28), size(24), "LAP 2/3", size(4), (0.95, 0.95, 0.95))
         text(image, size(28), size(62), f"01:23.{(456 + 33 * time) % 1000:03d}", size(4), (1.0, 0.85, 0.25))
         text(image, w - size(200), h - size(104), f"{187 + time // 2}", size(9), (0.98, 0.98, 0.98))

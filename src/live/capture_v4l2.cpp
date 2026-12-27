@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Capture on Linux: Video4Linux2 with memory-mapped buffers.
-#include "live/capture.h"
 #include "live/captured_picture.h"
+#include "live/card_source.h"
 #include "live/frame_converter.h"
 #include "live/host_clock.h"
 
@@ -14,20 +14,13 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cerrno>
-#include <chrono>
-#include <cmath>
-#include <condition_variable>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
 #include <optional>
-#include <stdexcept>
-#include <thread>
+#include <utility>
 
 namespace framaleon::live {
 
@@ -35,12 +28,6 @@ namespace {
 
 constexpr int kDevices = 64;             // /dev/video0 to /dev/video63
 constexpr uint32_t kBuffers = 4;
-// USB cards do not report a lost signal; the frames just stop.
-constexpr double kNoFramesPeriods = 5;   // this many frame times without one count as no signal
-constexpr double kFirstFrameSec = 3;     // cards need a moment to start
-constexpr double kReopenSec = 3;         // reopen the card this often while there is no signal
-constexpr double kRestartSec = 0.25;     // after a longer pause the clock starts afresh
-constexpr double kSearchSec = 0.5;       // how often to look for a missing card
 constexpr uint32_t kType = V4L2_BUF_TYPE_VIDEO_CAPTURE;
 
 int control(int fd, unsigned long request, void* argument) {
@@ -142,6 +129,20 @@ std::string soundNameOf(const std::string& path) {
     return {};
 }
 
+DeviceKind kindOfOpened(int fd, const std::string& path, const std::string& name) {
+    // Of the USB device that this is an interface of.
+    std::ifstream in("/sys/class/video4linux/" + std::filesystem::path(path).filename().string() + "/device/../idVendor");
+    std::string maker;
+    in >> maker;
+    bool camera = false;
+    for (const uint32_t id : {V4L2_CID_EXPOSURE_AUTO, V4L2_CID_EXPOSURE_ABSOLUTE, V4L2_CID_FOCUS_AUTO, V4L2_CID_FOCUS_ABSOLUTE}) {
+        v4l2_queryctrl setting{};
+        setting.id = id;
+        camera |= control(fd, VIDIOC_QUERYCTRL, &setting) == 0 && !(setting.flags & V4L2_CTRL_FLAG_DISABLED);
+    }
+    return kindOf(name, maker, camera);
+}
+
 // Returns -1 with errno set when this is no capture device.
 int openDevice(const std::string& path, CaptureDevice& device) {
     const int fd = open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
@@ -153,6 +154,7 @@ int openDevice(const std::string& path, CaptureDevice& device) {
         device.id = path;
         device.name = reinterpret_cast<const char*>(capability.card);
         device.modes = modesOf(fd);
+        device.kind = kindOfOpened(fd, path, device.name);
     }
     if (device.modes.empty()) {
         close(fd);
@@ -162,44 +164,37 @@ int openDevice(const std::string& path, CaptureDevice& device) {
     return fd;
 }
 
-class V4l2Source : public CaptureSource {
+class V4l2Source : public CardSource {
 public:
     V4l2Source(const CaptureSettings& settings, uint32_t width, uint32_t height)
-        : width_(width), height_(height), settings_(settings), converter_(width, height, 3) {}
-    ~V4l2Source() override {
-        closeDevice();
-    }
+        : CardSource(settings, width, height), converter_(width, height, 3) {}
+    ~V4l2Source() override { closeCard(); }
 
     bool read(Frame& frame, FrameStamp& stamp) override {
         while (!stopping_) {
-            if (reopen_.exchange(false)) closeDevice();
-            if (fd_ < 0 && (hostSeconds() < retryAt_ || !openAny())) {
-                std::unique_lock lock(mutex_);
-                changed_.wait_for(lock, std::chrono::duration<double>(kSearchSec), [&] { return stopping_ || reopen_; });
-                continue;
-            }
-            pollfd ready{fd_, POLLIN | POLLPRI, 0};
-            if (poll(&ready, 1, 50) < 0 && errno != EINTR) {
+            if (!ready()) continue;
+            pollfd events{fd_, POLLIN | POLLPRI, 0};
+            if (poll(&events, 1, 50) < 0 && errno != EINTR) {
                 lose(strerror(errno));
                 continue;
             }
-            if (ready.revents & POLLPRI && signalChanged()) {
-                closeDevice();
+            if (events.revents & POLLPRI && signalChanged()) {
+                closeCard();
                 continue;
             }
-            if (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            if (events.revents & (POLLERR | POLLHUP | POLLNVAL)) {
                 lose("unplugged");
                 continue;
             }
             v4l2_buffer newest{};
-            const int taken = ready.revents & POLLIN ? takeNewest(newest) : 0;
+            const int taken = events.revents & POLLIN ? takeNewest(newest) : 0;
             if (taken < 0) {
                 lose(errno == ENODEV ? "unplugged" : strerror(errno));
                 continue;
             }
             const double now = hostSeconds();
             if (!taken) {
-                checkSignal(now);
+                noFrame(now);
                 continue;
             }
             const bool good = convert(newest, frame);
@@ -209,41 +204,10 @@ public:
                 continue;
             }
             if (!good) continue;
-            stampFrame(info, now, stamp);
-            lastFrame_ = now;
-            setState(CaptureState::Running);
+            stamp = stampOf(info, now);
             return true;
         }
         return false;
-    }
-
-    void stop() override {
-        std::lock_guard lock(mutex_);
-        stopping_ = true;
-        changed_.notify_all();
-    }
-
-    double fps() const override {
-        std::lock_guard lock(mutex_);
-        return mode_.fps();
-    }
-
-    std::string description() const override {
-        std::lock_guard lock(mutex_);
-        return status_.device.empty() ? std::string("capture card") : status_.device + ", " + status_.mode;
-    }
-
-    CaptureStatus status() const override {
-        std::lock_guard lock(mutex_);
-        return status_;
-    }
-
-    void configure(const CaptureSettings& settings) override {
-        std::lock_guard lock(mutex_);
-        if (settings.device != settings_.device || settings.mode != settings_.mode) reopen_ = true;
-        settings_ = settings;
-        status_.colors = captureColors(settings_, mode_, driverColors_ ? &*driverColors_ : nullptr);
-        changed_.notify_all();
     }
 
 private:
@@ -252,31 +216,9 @@ private:
         size_t bytes = 0;
     };
 
-    void setState(CaptureState state) {
-        std::lock_guard lock(mutex_);
-        if (status_.state == state) return;
-        status_.state = state;
-        std::fprintf(stderr, "Framaleon live: %s: %s\n", status_.device.c_str(),
-                     state == CaptureState::Running ? "receiving frames" : "no signal");
-    }
+    bool isOpen() const override { return fd_ >= 0; }
 
-    void checkSignal(double now) {
-        const double limit = lastFrame_ > opened_ ? kNoFramesPeriods / fps() : kFirstFrameSec;
-        if (now - std::max(lastFrame_, opened_) <= std::max(limit, 0.05)) return;
-        setState(CaptureState::NoFrames);
-        if (now - std::max(lastFrame_, opened_) > kReopenSec) closeDevice();
-    }
-
-    void lose(const std::string& why) {
-        closeDevice();
-        retryAt_ = hostSeconds() + kSearchSec;
-        std::lock_guard lock(mutex_);
-        std::fprintf(stderr, "Framaleon live: %s: %s\n", status_.device.c_str(), why.c_str());
-        status_.state = CaptureState::Lost;
-        status_.problem = why;
-    }
-
-    void closeDevice() {
+    void closeCard() override {
         if (fd_ < 0) return;
         int type = kType;
         control(fd_, VIDIOC_STREAMOFF, &type);
@@ -286,46 +228,26 @@ private:
         buffers_.clear();
         close(fd_);
         fd_ = -1;
-        restart_ = true;
     }
 
-    // Opens the chosen card. Without a choice, the one that was in use, else the first.
-    bool openAny() {
-        CaptureSettings settings;
-        std::string previous;
-        {
-            std::lock_guard lock(mutex_);
-            settings = settings_;
-            previous = status_.device;
-        }
-        CaptureState state = CaptureState::Lost;
-        std::string problem = settings.device.empty() ? "no capture card found" : settings.device + " not found";
-        for (const std::string& name : {settings.device.empty() ? previous : settings.device, std::string()}) {
-            if (name.empty() && !settings.device.empty()) break;
+    bool openCard(Attempt& search) override {
+        for (const auto& step : search.steps) {
             for (int i = 0; i < kDevices; ++i) {
                 CaptureDevice device;
                 const std::string path = "/dev/video" + std::to_string(i);
                 const int fd = openDevice(path, device);
                 if (fd < 0) {
-                    if (errno == EACCES) {
-                        state = CaptureState::Denied;
-                        problem = "no permission to use " + path + " (add yourself to the video group)";
-                    }
+                    if (errno == EACCES) search.denied("no permission to use " + path + " (add yourself to the video group)");
                     continue;
                 }
                 fd_ = fd;
-                if (name.empty() || name == device.name || name == path) {
-                    device.soundName = soundNameOf(path);
-                    if (startDevice(device, settings)) return true;
-                    problem = device.name + ": " + (errno == EBUSY ? "in use by another program" : strerror(errno));
+                if (search.wants(step, device)) {
+                    if (startDevice(device, search.settings)) return true;
+                    search.failed(device, errno == EBUSY ? "in use by another program" : strerror(errno));
                 }
-                closeDevice();
+                closeCard();
             }
         }
-        std::lock_guard lock(mutex_);
-        if (status_.problem != problem) std::fprintf(stderr, "Framaleon live: %s\n", problem.c_str());
-        status_.state = state;
-        status_.problem = problem;
         return false;
     }
 
@@ -334,9 +256,7 @@ private:
         // HDMI bridges want to be told the signal's timing first. USB cards have no such call.
         v4l2_dv_timings timings{};
         if (control(fd_, VIDIOC_QUERY_DV_TIMINGS, &timings) == 0) control(fd_, VIDIOC_S_DV_TIMINGS, &timings);
-        ModeWish wish;
-        parseModeWish(settings.mode, wish);
-        CaptureMode mode = *chooseMode(device.modes, wish, width_, height_);
+        CaptureMode mode = modeFor(device, settings);
 
         v4l2_format format{};
         for (const uint32_t fourcc : {V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_YUYV, V4L2_PIX_FMT_UYVY, V4L2_PIX_FMT_YUV420,
@@ -392,31 +312,19 @@ private:
         int type = kType;
         if (control(fd_, VIDIOC_STREAMON, &type) < 0) return false;
 
-        opened_ = hostSeconds();
-        std::lock_guard lock(mutex_);
-        mode_ = mode;
-        readDriverColors(format.fmt.pix);
-        status_.device = device.name;
-        status_.model = device.model.empty() ? device.name : device.model;
-        status_.soundName = device.soundName;
-        status_.mode = mode.name();
-        status_.colors = captureColors(settings, mode, driverColors_ ? &*driverColors_ : nullptr);
-        if (status_.state != CaptureState::NoFrames) status_.state = CaptureState::Waiting;
-        status_.problem.clear();
-        std::fprintf(stderr, "Framaleon live: %s (%s): %s, BT.%s %s range\n", device.name.c_str(), device.id.c_str(),
-                     status_.mode.c_str(), status_.colors.bt709 ? "709" : "601", status_.colors.full ? "full" : "limited");
+        useMode(mode, driverColors(format.fmt.pix));
+        opened(device);
         return true;
     }
 
-    // Called with mutex_ held. Takes only what the driver states outright.
-    void readDriverColors(const v4l2_pix_format& format) {
-        driverColors_.reset();
-        if (format.ycbcr_enc == V4L2_YCBCR_ENC_DEFAULT && format.quantization == V4L2_QUANTIZATION_DEFAULT) return;
-        CaptureColors colors{mode_.height >= 720, format.quantization == V4L2_QUANTIZATION_FULL_RANGE};
+    // Only what the driver states outright.
+    static std::optional<CaptureColors> driverColors(const v4l2_pix_format& format) {
+        if (format.ycbcr_enc == V4L2_YCBCR_ENC_DEFAULT && format.quantization == V4L2_QUANTIZATION_DEFAULT) return {};
+        CaptureColors colors{format.height >= 720, format.quantization == V4L2_QUANTIZATION_FULL_RANGE};
         if (format.ycbcr_enc != V4L2_YCBCR_ENC_DEFAULT) {
             colors.bt709 = format.ycbcr_enc == V4L2_YCBCR_ENC_709 || format.ycbcr_enc == V4L2_YCBCR_ENC_XV709;
         }
-        driverColors_ = colors;
+        return colors;
     }
 
     bool signalChanged() {
@@ -448,25 +356,13 @@ private:
         }
     }
 
-    void stampFrame(const v4l2_buffer& buffer, double now, FrameStamp& stamp) {
+    FrameStamp stampOf(const v4l2_buffer& buffer, double now) {
         // The driver's time is when the frame began to arrive.
-        double time = double(buffer.timestamp.tv_sec) + double(buffer.timestamp.tv_usec) * 1e-6;
         const bool monotonic = (buffer.flags & V4L2_BUF_FLAG_TIMESTAMP_MASK) == V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
-        if (!monotonic || time > now || time <= lastTime_ || now - time > 0.5) time = now;
-        if (now - lastFrame_ > kRestartSec) restart_ = true;
-        // The counter is 32 bits wide. Some drivers do not count, so go by the time there.
-        int64_t step = int64_t(uint32_t(buffer.sequence - lastSequence_));
-        if (restart_) step = 1;
-        else if (step == 0) step = std::max<int64_t>(1, std::llround((time - lastTime_) * fps()));
-        sequence_ += step;
-        if (step > 1) {
-            std::lock_guard lock(mutex_);
-            status_.missing += step - 1;
-        }
-        lastSequence_ = buffer.sequence;
-        lastTime_ = time;
-        stamp = {sequence_, time, restart_};
-        restart_ = false;
+        const double taken = monotonic ? double(buffer.timestamp.tv_sec) + double(buffer.timestamp.tv_usec) * 1e-6 : 0;
+        // The counter is 32 bits wide. Some drivers do not count.
+        const uint32_t counted = buffer.sequence - std::exchange(lastSequence_, buffer.sequence);
+        return gotFrame(taken, now, now, counted);
     }
 
     bool convert(const v4l2_buffer& buffer, Frame& frame) {
@@ -477,21 +373,10 @@ private:
         return true;
     }
 
-    const uint32_t width_, height_;
-    mutable std::mutex mutex_;   // guards settings_, status_, driverColors_, and mode_ outside the reading thread
-    std::condition_variable changed_;
-    CaptureSettings settings_;
-    CaptureStatus status_;
-    CaptureMode mode_;
-    std::optional<CaptureColors> driverColors_;
-    std::atomic<bool> stopping_{false}, reopen_{false};
-    // The rest belongs to the reading thread.
+    // All of it belongs to the reading thread.
     int fd_ = -1;
     std::vector<Buffer> buffers_;
     uint32_t stride_ = 0, lastSequence_ = 0;
-    int64_t sequence_ = -1;
-    bool restart_ = true;
-    double opened_ = 0, lastFrame_ = 0, lastTime_ = 0, retryAt_ = 0;
     FrameConverter converter_;
     CapturedPicture picture_;
 };
@@ -510,6 +395,8 @@ std::vector<CaptureDevice> listCaptureDevices() {
     }
     return devices;
 }
+
+CardSound findCardSound(const std::string& cardId) { return {soundNameOf(cardId)}; }
 
 std::unique_ptr<CaptureSource> openCapture(const CaptureSettings& settings, uint32_t width, uint32_t height) {
     return std::make_unique<V4l2Source>(settings, width, height);

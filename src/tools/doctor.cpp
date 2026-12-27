@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // framaleon-doctor: lists the Vulkan devices, the one Framaleon picks, and what each supports.
 #include "config.h"
-#include "resources.h"
 #include "enhance/hud_net.h"
+#include "resources.h"
 #include "rife/interpolator.h"
 #include "rife/model.h"
 #include "vk/capabilities.h"
@@ -11,8 +11,8 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <exception>
 #include <cstring>
+#include <exception>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -269,10 +269,10 @@ bool describe(VkPhysicalDevice device, uint32_t index, bool chosen) {
 
     // Memory for common runs.
     if (chosen) {
-        const VramBudget budget = queryVramBudget(device);
+        const VramBudget vram = queryVramBudget(device);
         std::printf("  Device memory: %llu MiB free of %llu MiB%s. Estimated need (RIFE + HUD network):\n",
-                    (unsigned long long)(budget.available() >> 20), (unsigned long long)(budget.heapSize >> 20),
-                    budget.hasBudget ? "" : " (no VK_EXT_memory_budget: 90 % assumed free)");
+                    (unsigned long long)(vram.available() >> 20), (unsigned long long)(vram.heapSize >> 20),
+                    vram.hasBudget ? "" : " (no VK_EXT_memory_budget: 90 % assumed free)");
         try {
             const rife::Model model = rife::loadModel(rifeModelFolder(),
                                                        rife::halfStorage("auto", nativeHalf(device)));
@@ -287,7 +287,7 @@ bool describe(VkPhysicalDevice device, uint32_t index, bool chosen) {
                     needs.flowHeight = flow.height;
                     const VkDeviceSize total = estimateVram(needs, model).total();
                     std::printf("  flow %u: %4llu MiB%s", rows, (unsigned long long)(total >> 20),
-                                total > budget.available() ? " (too much)" : "");
+                                total > vram.available() ? " (too much)" : "");
                 }
                 std::printf("\n");
             }

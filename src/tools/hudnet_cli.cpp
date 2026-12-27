@@ -4,8 +4,9 @@
 //
 // INPUT_DIR has a sequence of real frames and RIFE's motion between them (frames.rgb, flow.f16, logit.f16). The tool
 // writes one weight and one composed frame per pair (.weight.f16, .composed.rgba), and prints each pass's median time.
-#include "resources.h"
 #include "enhance/hud_net.h"
+#include "half_float.h"
+#include "resources.h"
 #include "rife/interpolator.h"
 #include "rife/model.h"
 #include "vk/context.h"
@@ -13,8 +14,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <stdexcept>
@@ -31,15 +32,6 @@ std::vector<uint8_t> readFile(const std::string& path, size_t bytes) {
         throw std::runtime_error("Cannot read " + std::to_string(bytes) + " bytes from " + path);
     }
     return data;
-}
-
-float halfToFloat(uint16_t h) {
-    const uint32_t sign = uint32_t(h >> 15) << 31, exponent = (h >> 10) & 31u, mantissa = h & 1023u;
-    float value;
-    if (exponent == 0) value = std::ldexp(float(mantissa), -24);
-    else if (exponent == 31) value = mantissa ? NAN : INFINITY;
-    else value = std::ldexp(float(mantissa | 1024u), int(exponent) - 25);
-    return sign ? -value : value;
 }
 
 std::vector<float> halves(const uint8_t* data, size_t count) {

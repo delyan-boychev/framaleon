@@ -12,15 +12,23 @@ const FIELDS = {
         hud_strength: "number", upscaling: "string", sharpening: "number", output_fps: "number", rife_precision: "string",
         delay_auto: "boolean", sync: "string", repeated_frames: "string",
     },
+    state: {
+        picture_now: "string", capture_mode: "string", sound: "string", full_screen: "boolean", refresh_hz: "number",
+        build: "string", last_action: "string", camera_access: "string", microphone_access: "string",
+        first_picture_s: "number", picture_stops: "number", picture_stopped_s: "number", picture_stop_reason: "string",
+        solved_after_s: "number",
+    },
     speed: {
         minutes: "number", source: "string", picture: "string", game_fps: "number", output_fps: "number", gpu_ms: "number",
         gpu_ms_slowest: "number", delay_ms: "number", delay_setting_ms: "number", frames_real: "number",
         frames_generated: "number", frames_late: "number", stalls: "number", refreshes_missed: "number",
+        gpu_ms_frame_generation: "number", gpu_ms_hud: "number", gpu_ms_upscaling: "number", gpu_ms_at_start: "number",
+        card_frames_lost: "number", card_frames_skipped: "number",
     },
     computer: {
         system: "string", processor: "string", processor_threads: "number", memory_gb: "number", graphics_card: "string",
         driver: "string", graphics_memory_gb: "number", screen: "string", refresh_hz: "number", capture_card: "string",
-        capture_mode: "string",
+        capture_mode: "string",   // up to version 1.0.2; now in the state
     },
 };
 
@@ -66,10 +74,10 @@ async function store(env, { body, bytes }) {
     const system = ["Windows", "macOS", "Linux"].includes(body.system) ? body.system : null;
     if (bytes > MAX_BYTES || !isCode(body.code) || !version || !system) return answer(400);
     await env.DB.prepare(
-        "INSERT OR IGNORE INTO reports (code, day, version, system, problem, settings, speed, computer) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO reports (code, day, version, system, problem, settings, state, speed, computer) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ).bind(body.code, today(), version, system, text(body.problem, 300), section("settings", body.settings),
-           section("speed", body.speed), section("computer", body.computer)).run();
+           section("state", body.state), section("speed", body.speed), section("computer", body.computer)).run();
     return answer(204);
 }
 

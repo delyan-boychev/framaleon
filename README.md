@@ -63,7 +63,8 @@ Get the file for your system from the [releases page](https://github.com/delyan-
 - **macOS** stops the first start, because the app is not signed with a paid Apple account. Open System Settings, Privacy &
   Security, and click "Open Anyway". Then allow the camera and the microphone: macOS treats a capture card as both.
 - **Windows** may warn about an unknown publisher: click "More info", then "Run anyway". Allow desktop apps to use the camera
-  and the microphone (Settings, Privacy & security). On Windows N, install the Media Feature Pack.
+  and the microphone (Settings, Privacy & security): a capture card counts as both. Newer versions of Windows ask instead.
+  On Windows N, install the Media Feature Pack. Windows 10 should work too, but we have not tested it.
 - **Linux:** you may need to join the `video` group to use the capture card: `sudo usermod -aG video $USER`, then log in again.
 
 What else you need:
@@ -247,7 +248,9 @@ It lists your graphics cards, marks the one Framaleon uses, and shows what each 
 | "No permission to use /dev/video0" | Add yourself to the `video` group and log in again. |
 | No picture from the card on a Mac | Allow the camera and the microphone for Framaleon, or for your terminal if you built it, under Privacy & Security. |
 | Colours or blacks look wrong | Set the colours and the black level under Input, Advanced. |
-| No sound | Choose the card's sound device under Input, Sound from. |
+| "Windows does not let this app use the camera" | Click "Open the camera settings" and turn on access for desktop apps. If it is on, an antivirus program with webcam protection may block the card. |
+| The app shows no card, but found a webcam | If it is your capture card, choose it under Input, Card. |
+| No sound | The Input tab says why. If the card's sound was not found, choose it under Input, Sound from. |
 | Sound and picture are apart | Move the audio offset. |
 | The wrong graphics card is used | Choose one under Picture, Advanced, or with `--gpu`. `doctor` lists the names. |
 
