@@ -19,7 +19,7 @@ python3 -m unittest discover -s tests
 The live app's tests run on the software driver. `FRAMALEON_TEST_GPU=1` runs them on the graphics card instead, and adds
 the ones that need real time.
 
-GitHub runs the tests on every push, and `scripts/check_repo.py`, which checks the files themselves: every file that is not
+GitHub runs the tests on every push and `scripts/check_repo.py`, which checks the files themselves: every file that is not
 text has to be listed there, and the test pictures have to be the ones that `tests/make_scene.py` draws. A pull request that
 changes only `.md` files gets a short run: the build on Debian and the tests that read these files.
 
