@@ -6,8 +6,8 @@
 cmake -S . -B build -G Ninja && cmake --build build
 ```
 
-`python3 scripts/package.py` makes the ready-made download for your system from the finished build, in `dist/`. GitHub makes all
-three when a tag such as `v1.0.0` is pushed, and puts them into a draft release.
+`python3 scripts/package.py` makes the ready-made download for your system from the finished build, in `dist/`. GitHub makes
+them for all systems for a release.
 
 The tests need numpy, FFmpeg and a Vulkan device. Some also need Mesa's software Vulkan driver (`mesa-vulkan-drivers`) or
 `xvfb-run`, and are skipped without them:
@@ -25,9 +25,11 @@ text has to be listed there, and the test pictures have to be the ones that `tes
 `python3 scripts/lint.py` finds unused includes and imports, wrong order and bad practices in the C++ and Python code. It needs
 clang-tidy, [ruff](https://docs.astral.sh/ruff/) and a finished build. `--fix` repairs the order.
 
-Changes that players notice go into `CHANGELOG.md`, below New, Better or Fixed, in words they understand. For a release,
-`python3 scripts/release.py prepare VERSION` sets the version and the date. The tag then builds the downloads and a draft of the
-release page, made from the changelog and `.github/release.md`.
+Changes that players notice go into `CHANGELOG.md`, below New, Better or Fixed, in words they understand.
+
+For a release, `python3 scripts/release.py prepare VERSION` sets the version and the date, in a pull request like any other. Then
+start "Release" under Actions with that version. It builds and tries the downloads and makes a draft, with a page from the
+changelog and `.github/release.md`. After the owner's approval it publishes the draft and sets the tag.
 
 | Folder | |
 |---|---|

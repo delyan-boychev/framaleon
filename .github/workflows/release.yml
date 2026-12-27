@@ -1,31 +1,54 @@
-name: Downloads
+name: Release
 
-# Makes the ready-made downloads. A tag such as v1.0.0 also puts them into a draft release.
+# Actions, Release, "Run workflow" with a version such as 1.1.0: checks it, builds and tries the downloads, makes a draft, and
+# waits. After the approval it publishes the draft, which also sets the tag. Without a version it only builds.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: The version, such as 1.1.0. Empty to only build the downloads
+        type: string
+
+run-name: ${{ inputs.version && format('Release {0}', inputs.version) || 'Build the downloads' }}
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ inputs.version || github.run_id }}
 
 env:
   FRAMALEON_REPORT_URL: https://framaleon-reports.dboychev.com   # built into the app; it asks before it sends (PRIVACY.md)
   FRAMALEON_UPDATE_URL: https://github.com/delyan-boychev/framaleon/releases/latest/download/update.txt   # it asks here, too
 
 jobs:
-  notes:
-    name: Release page
-    if: github.ref_type == 'tag'
+  check:
+    name: Ready for a release
+    if: inputs.version
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
-      - env:
-          TAG: ${{ github.ref_name }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Version, changelog and tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
         run: |
-          test "$(python3 framaleon.py --version)" = "Framaleon ${TAG#v}"
-          python3 scripts/release.py notes "${TAG#v}"
+          stop() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || stop "A release is made from main"
+          [ "$(python3 framaleon.py --version)" = "Framaleon $VERSION" ] || stop "The code has another version"
+          python3 scripts/release.py notes "$VERSION" >> "$GITHUB_STEP_SUMMARY" || stop "The changelog is not ready"
+          git ls-remote --exit-code origin "refs/tags/v$VERSION" && stop "$VERSION is already released"
+          tests=$(gh run list --workflow tests.yml --commit "$GITHUB_SHA" --json conclusion --jq '.[0].conclusion')
+          [ "$tests" = success ] || stop "The tests of this commit have not passed: ${tests:-no run}"
+      - name: The live report server
+        run: node server/upgrade.mjs --check
 
   linux:
     name: Debian 13
@@ -131,24 +154,69 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  release:
-    name: Draft release
-    if: github.ref_type == 'tag'
-    needs: [notes, linux, linux-try, macos, windows]
+  draft:
+    name: Draft
+    needs: [check, linux, linux-try, macos, windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ inputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+      - name: Make the draft
         run: |
           python3 scripts/release.py notes "${TAG#v}" > notes.md
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]; then gh release delete "$TAG" --yes; fi
+          python3 scripts/release.py update "${TAG#v}" > update.txt
           cd dist
           sha256sum * > SHA256SUMS
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "Framaleon ${TAG#v}" --notes-file ../notes.md *
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Framaleon ${TAG#v}" --notes-file ../notes.md *
+          echo "[The draft]($(gh release view "$TAG" --json url --jq .url)) waits for your approval." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: checksums
+          path: |
+            dist/SHA256SUMS
+            update.txt
+
+  publish:
+    name: Publish
+    needs: draft
+    environment: release   # GitHub waits here for the owner's approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: checksums
+          path: built
+      - name: Sign the file for the installed apps
+        env:
+          FRAMALEON_UPDATE_KEY: ${{ secrets.FRAMALEON_UPDATE_KEY }}   # GitHub gives it out only after the approval
+        run: |
+          python3 scripts/release.py sign built/update.txt
+          gh release upload "$TAG" built/update.txt --clobber
+      - run: gh release edit "$TAG" --draft=false --latest
+      - name: Everybody gets the files that were built
+        run: |
+          mkdir public && cd public
+          for file in $(awk '{print $2}' ../built/dist/SHA256SUMS) update.txt; do
+            curl -fsSLO --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/latest/download/$file"
+          done
+          sha256sum --check ../built/dist/SHA256SUMS
+          cmp update.txt ../built/update.txt
