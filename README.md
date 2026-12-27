@@ -263,7 +263,8 @@ We only have a GTX 1050 Ti and a MacBook Air M4, so we appreciate every test on 
 - 120 Hz screens
 - different capture cards
 
-Open an issue with the name of your graphics card and capture card, what you saw, and what these two commands print:
+[Open an issue](https://github.com/delyan-boychev/framaleon/issues/new/choose): the form asks for what we need. If you built
+Framaleon from source, please add what these two commands print:
 
 ```sh
 python3 framaleon.py doctor
@@ -274,7 +275,8 @@ Any 30 fps game video in 1080p will do. A report that everything works helps too
 
 ## Contributing
 
-[docs/development.md](docs/development.md) describes the tests and the source folders.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to send a change, and [docs/development.md](docs/development.md) describes the tests
+and the source folders. Please report security problems privately, as [SECURITY.md](SECURITY.md) says.
 
 ## Credits
 
