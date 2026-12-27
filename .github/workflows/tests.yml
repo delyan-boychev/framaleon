@@ -192,3 +192,13 @@ jobs:
             "== $value"
             build/framaleon-live.exe --list-devices
           }
+      - name: Make the downloads
+        run: python scripts/package.py
+      - name: Install, update and remove it
+        shell: pwsh
+        run: tests/installer_test.ps1
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: installer-pictures
+          path: pictures

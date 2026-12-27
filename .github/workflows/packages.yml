@@ -118,6 +118,9 @@ jobs:
           7z x dist\*.zip -otry > nul || exit /b
           set PATH=%SystemRoot%\System32
           try\Framaleon\framaleon-live.exe --version
+      - name: Install, update and remove it
+        shell: pwsh
+        run: tests/installer_test.ps1
       - name: The report server answers (it refuses an empty report)
         shell: bash
         run: build/framaleon-post-test "$FRAMALEON_REPORT_URL/v1/report" "{}" | tee answer.txt && grep 400 answer.txt

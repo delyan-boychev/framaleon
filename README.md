@@ -58,12 +58,14 @@ Get the file for your system from the [releases page](https://github.com/delyan-
 | System | File | How to start it |
 |---|---|---|
 | macOS on Apple silicon, made for 15 and newer, tested on 27 | `Framaleon-...-macos-arm64.dmg` | Open it, drag Framaleon to Applications and start it there |
-| Windows 11 | `Framaleon-...-windows-x64.zip` | Unpack it and start `framaleon-live.exe` |
+| Windows 11 | `Framaleon-...-windows-x64-setup.exe` | Open it, click Install, then start Framaleon from the Start menu |
+| Windows 11, without installing | `Framaleon-...-windows-x64.zip` | Unpack it and start `framaleon-live.exe` |
 | Debian 13 | `framaleon_..._amd64.deb` | `sudo apt install ./framaleon_*_amd64.deb`, then start Framaleon from the menu or with `framaleon-live` |
 
 - **macOS** stops the first start, because the app is not signed with a paid Apple account. Open System Settings, Privacy &
   Security, and click "Open Anyway". Then allow the camera and the microphone: macOS treats a capture card as both.
-- **Windows** may warn about an unknown publisher: click "More info", then "Run anyway". Allow desktop apps to use the camera
+- **Windows** may warn about an unknown publisher: click "More info", then "Run anyway". The installer needs no administrator
+  and keeps your settings when you install a newer version. Allow desktop apps to use the camera
   and the microphone (Settings, Privacy & security): a capture card counts as both. Newer versions of Windows ask instead.
   On Windows N, install the Media Feature Pack. Windows 10 should work too, but we have not tested it.
 - **Linux:** you may need to join the `video` group to use the capture card: `sudo usermod -aG video $USER`, then log in again.

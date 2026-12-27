@@ -23,6 +23,7 @@ assets/dmg@2x.png
 assets/icon.ico
 assets/icon.png
 docs/settings.png
+installer/side.png
 models/hudmask-d1.flhm
 models/rife-v4.6-16k/flownet.bin
 tests/data/rife-v4.6/flownet.bin

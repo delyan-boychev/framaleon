@@ -52,7 +52,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertGreater(len(versions), 3)
         for version, date in versions:
             text = release.notes(changelog.replace(f"({date})", "(2026-01-01)"), page, version)
-            self.assertIn(f"Framaleon-{version}-windows-x64.zip", text)
+            self.assertIn(f"Framaleon-{version}-windows-x64-setup.exe", text)
             self.assertNotRegex(text, r"\{\w+\}|\]\((?!https://)")
 
 

@@ -4,7 +4,8 @@
 
     Linux    dist/framaleon_VERSION_ARCH.deb        needs dpkg-dev
     macOS    dist/Framaleon-VERSION-macos-ARCH.dmg  needs Homebrew's dylibbundler and molten-vk, and dmgbuild
-    Windows  dist/Framaleon-VERSION-windows-x64.zip
+    Windows  dist/Framaleon-VERSION-windows-x64-setup.exe  needs Inno Setup 6.7
+             dist/Framaleon-VERSION-windows-x64.zip        the same without an installer
 """
 
 import argparse
@@ -87,7 +88,7 @@ def debian(build, temp, dist):
             path.chmod(0o755 if path.is_dir() or os.access(path, os.X_OK) else 0o644)
     package = dist / f"framaleon_{version}_{arch}.deb"
     run("dpkg-deb", "--root-owner-group", "-Zxz", "--build", root, package)
-    return package
+    return (package,)
 
 
 def macos(build, temp, dist):
@@ -160,14 +161,16 @@ def macos(build, temp, dist):
         "icon_locations = {'Framaleon.app': (160, 232), 'Applications': (480, 232)}\n")
     package = dist / f"Framaleon-{version}-macos-{platform.machine()}.dmg"
     run("dmgbuild", "--settings", settings, "Framaleon", package)
-    return package
+    return (package,)
 
 
 def windows(build, temp, dist):
     folder = temp / "Framaleon"
     version = install(build, folder)
     name = dist / f"Framaleon-{version}-windows-x64"
-    return Path(shutil.make_archive(str(name), "zip", temp, folder.name))
+    inno = shutil.which("iscc") or Path(os.environ["PROGRAMFILES(X86)"]) / "Inno Setup 6/ISCC.exe"
+    run(inno, "/Q", f"/DVersion={version}", f"/DFolder={folder}", f"/O{dist}", ROOT / "installer/framaleon.iss")
+    return Path(f"{name}-setup.exe"), Path(shutil.make_archive(str(name), "zip", temp, folder.name))
 
 
 def main():
@@ -179,8 +182,9 @@ def main():
     dist.mkdir(parents=True, exist_ok=True)
     make = {"Linux": debian, "Darwin": macos, "Windows": windows}[platform.system()]
     with tempfile.TemporaryDirectory() as temp:
-        package = make(args.build_dir.resolve(), Path(temp).resolve(), dist)
-    print(f"{package} ({package.stat().st_size / 1e6:.0f} MB)")
+        packages = make(args.build_dir.resolve(), Path(temp).resolve(), dist)
+    for package in packages:
+        print(f"{package} ({package.stat().st_size / 1e6:.0f} MB)")
 
 
 if __name__ == "__main__":
