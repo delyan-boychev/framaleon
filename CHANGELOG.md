@@ -16,6 +16,7 @@ options stop working as before, the second for new features, the third for fixes
 - The sound glides to a new display delay instead of jumping.
 - Upscaling is greyed out while the window is no larger than the picture.
 - The help for the black level says what to do when the picture is too dark on a TV.
+- When the card's sound is not found, the app says what to check.
 
 ### Fixed
 

@@ -268,7 +268,8 @@ void Sound::run() {
             } else if (wanted.empty() && cardSound_.off) {
                 setProblem("the card's sound is turned off in the system's sound settings", kSoundPage);
             } else if (wanted.empty() && !card.device.empty() && now - missingSince_ >= kPatienceSec) {
-                setProblem("the card's sound was not found; choose where it comes from");
+                setProblem("the card's sound was not found. Choose it under From. If it is not listed, check that the card's "
+                           "driver installed its sound too");
             } else if (wanted.empty() || wanted == "none" || (wasBlocked && input_)) {
                 setProblem("");
             }
