@@ -169,6 +169,7 @@ public:
     // Asks whether to send this report about the last run.
     void askAboutCrash(Report report) { crash_ = std::move(report); }
     void setPacing(const PacingInfo& pacing) { pacing_ = pacing; }
+    void setOfferedHz(const std::vector<double>& hz) { offeredHz_ = hz; }
     void setStats(RunStats* stats) { stats_ = stats; }
     void setSound(const SoundStatus& sound) { sound_ = sound; }
     const InputConfig& input() const { return input_; }
@@ -294,6 +295,7 @@ private:
     double toastAt_ = -1e9;            // when the overlay level last changed (the toast fades after 1.5 s)
     std::string toastText_;            // a message instead of the level's name (the 120 fps fallback)
     PacingInfo pacing_;
+    std::vector<double> offeredHz_;   // the rates that the screen has
     double overBudgetSince_ = -1;      // 120 fps output measured over its budget since (host seconds)
     bool outputFallback_ = true;
     void watchOutputBudget(Engine* engine, double now, UiActions& actions);

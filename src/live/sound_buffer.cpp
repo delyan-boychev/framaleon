@@ -3,11 +3,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace framaleon::live {
 
 namespace {
-constexpr double kWindowSec = 1.0, kSettleSec = 0.002, kJumpSec = 0.010;
+constexpr double kWindowSec = 1.0, kSettleSec = 0.002, kGlideSec = 0.010;
+constexpr double kGlide = 0.006, kGlideMostSec = 0.030, kGlideDoneSec = 0.001;   // a tenth of a semitone, for 5 s at most
 } // namespace
 
 void SoundBuffer::write(const float* samples, size_t frames) {
@@ -35,12 +37,22 @@ void SoundBuffer::jumpTo(double wanted) {
 }
 
 void SoundBuffer::read(float* out, size_t frames, double wanted, double now) {
-    if (realign_) {
-        realign_ = settled_ = false;
-        jumpTo(wanted);
+    double error = (wanted - double(position_)) / kSoundRate;
+    if (std::exchange(realign_, false)) {
+        gliding_ = jumps_ > 0 && std::abs(error) <= kGlideMostSec;
+        if (!gliding_) {
+            settled_ = false;
+            jumpTo(wanted);
+            error = (wanted - double(position_)) / kSoundRate;
+        }
     }
-    const double error = (wanted - double(position_)) / kSoundRate;
-    if (loop_.add(error, now)) {
+    if (gliding_) {
+        glide_ = error > 0 ? 1 + kGlide : 1 - kGlide;
+        gliding_ = std::abs(error) > kGlideDoneSec && std::abs(error) <= 2 * kGlideMostSec;
+        errorMs_ = error * 1e3;
+        windowStart_ = -1;
+        if (!gliding_) loop_.arrived();
+    } else if (loop_.add(error, now)) {
         settled_ = false;
         jumpTo(wanted);
     } else {
@@ -52,9 +64,10 @@ void SoundBuffer::read(float* out, size_t frames, double wanted, double now) {
         errorSum_ += error;
         ++errorCount_;
         if (now - windowStart_ >= kWindowSec) {
-            // Jump once more when the first second shows a rest, and later for errors that would take too long.
+            // Jump once more when the first second shows a rest. Later, glide for errors that would take too long.
             const double mean = errorSum_ / errorCount_;
-            if (std::abs(mean) > (settled_ ? kJumpSec : kSettleSec)) jumpTo(double(position_) + mean * kSoundRate);
+            if (settled_) gliding_ = std::abs(mean) > kGlideSec;
+            else if (std::abs(mean) > kSettleSec) jumpTo(double(position_) + mean * kSoundRate);
             settled_ = true;
             windowStart_ = -1;
         }
@@ -77,7 +90,7 @@ void SoundBuffer::clear() {
     written_ = position_ = before_ = 0;
     gain_ = beforeGain_ = 0;
     windowStart_ = -1;
-    settled_ = false;
+    settled_ = gliding_ = false;
     loop_ = {};
 }
 

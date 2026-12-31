@@ -21,7 +21,7 @@ frames between the real ones. The game does not have to support it, and nothing 
 - **Output:** 60 fps, or 120 fps with a fast graphics card and a 120 Hz screen.
 - **Upscaling:** to 1440p and 4K with Lanczos, NVIDIA Image Scaling or, on macOS, MetalFX, and optional sharpening.
 - **Sound:** from the capture card, in sync with the picture.
-- **Systems:** macOS, and as a preview Windows and Linux.
+- **Systems:** macOS, Windows and Linux.
 
 **[Download for macOS, Windows and Linux](https://github.com/delyan-boychev/framaleon/releases/latest)** · [Watch the video](https://youtu.be/0-h9qRFQSio)
 
@@ -37,17 +37,20 @@ with a capture card and processed afterwards on a MacBook Air M4.
 - Linux or Windows with a Vulkan 1.2 graphics card, or a Mac with Apple silicon. A GTX 1050 Ti is enough for 1080p.
 - A capture card, unless you only want to convert video files
 
-All three systems are tested:
+Framaleon works on all three systems, tested in normal play:
 
-| System | State | Tested | Still to test |
-|---|---|---|---|
-| macOS 27 | Ready | MacBook Air M4 with a real capture card (MS2130) and its sound, in normal play | |
-| Linux (Debian 13) | Preview | GTX 1050 Ti: frame generation, HUD protection, upscaling, speed | a real capture card, its sound, a monitor |
-| Windows 11 | Preview | GTX 1050 Ti: frame generation, HUD protection, upscaling, speed | a real capture card, its sound, a monitor |
+| System | Tested on |
+|---|---|
+| macOS 27 | MacBook Air M4 |
+| Linux (Debian 13) | GTX 1050 Ti |
+| Windows 11 | GTX 1050 Ti, with Windows in a virtual machine that has the real graphics card and capture card |
 
-Linux and Windows show the same picture at the same speed; the capture card and the screen were simulated there. Other graphics
-cards have not been tested yet. **If you try it on one of these, we would really appreciate
-a report**, also when everything works: see [Help with testing](#help-with-testing).
+On each of them we played on an Xbox Series S through a real capture card (MS2130), with its sound. Other graphics cards and
+capture cards have not been tested yet. **If you use one, we would really appreciate a report**, also when everything works: see
+[Help with testing](#help-with-testing).
+
+The best screen has G-Sync or FreeSync, or 120 or 240 Hz. On a 60 Hz screen, choose 59.94 Hz if your system offers it and the
+Display tab recommends it.
 
 ## Install
 
@@ -282,7 +285,8 @@ It lists your graphics cards, marks the one Framaleon uses, and shows what each 
 | Colours or blacks look wrong | Set the colours and the black level under Input, Advanced. |
 | "Windows does not let this app use the camera" | Click "Open the camera settings" and turn on access for desktop apps. If it is on, an antivirus program with webcam protection may block the card. |
 | The app shows no card, but found a webcam | If it is your capture card, choose it under Input, Card. |
-| No sound | The Input tab says why. If the card's sound was not found, choose it under Input, Sound from. |
+| "No usable graphics card was found" | Framaleon needs a graphics card with Vulkan 1.2. If your computer has one, install or update its driver. |
+| No sound | The Input tab says why. If the card's sound was not found, choose it under Input, Sound from. If it is not listed, check that the card's driver installed its sound too: some drivers do that in a separate step. |
 | Sound and picture are apart | Move the audio offset. |
 | The wrong graphics card is used | Choose one under Picture, Advanced, or with `--gpu`. `doctor` lists the names. |
 
@@ -291,9 +295,8 @@ It lists your graphics cards, marks the one Framaleon uses, and shows what each 
 We only have a GTX 1050 Ti and a MacBook Air M4, so we appreciate every test on another computer. These would help most:
 
 - AMD and Intel graphics cards, and newer NVIDIA cards
-- Linux and Windows with a real capture card, its sound and a monitor
+- other capture cards
 - 120 Hz screens
-- different capture cards
 
 [Open an issue](https://github.com/delyan-boychev/framaleon/issues/new/choose): the form asks for what we need. If you built
 Framaleon from source, please add what these two commands print:

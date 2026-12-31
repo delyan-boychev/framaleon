@@ -3,6 +3,33 @@
 The versions follow [Semantic Versioning](https://semver.org): the first number changes when settings or command-line
 options stop working as before, the second for new features, the third for fixes.
 
+## 1.2.0 (2026-12-31)
+
+### New
+
+- When the console sends 59.94 frames a second and the screen shows 60, the Display tab says so and which rate to set.
+- Windows and Linux are no longer a preview: we played on both with a real capture card.
+
+### Better
+
+- The automatic display delay comes down again after about half a minute without slow moments. Before, it stayed high.
+- The sound glides to a new display delay instead of jumping.
+- Upscaling is greyed out while the window is no larger than the picture.
+- The help for the black level says what to do when the picture is too dark on a TV.
+- When the card's sound is not found, the app says what to check.
+- When the app cannot start, for example without a usable graphics card, a window says why. Before, it just closed.
+- On a faster screen without VRR, the app says what 120 fps output needs there.
+
+### Fixed
+
+- On Windows, automatic could pick a capture card's compressed picture with the wrong brightness, although the card also offers
+  it uncompressed.
+- A menu at 60 fps made the automatic display delay too short, so frames were late when the game went on.
+- 120 fps output works on 144 and 165 Hz screens with VRR. Before, it went straight back to 60 fps.
+- With Sync on VRR but no VRR on the screen, frames are timed by the screen's refresh again and come more evenly.
+- With frame generation turned off, the overlay still showed RIFE and HUD protection as on.
+- Changing the window size or the upscaling while frame generation was off could make frames late after turning it on again.
+
 ## 1.1.0 (2026-12-27)
 
 ### New

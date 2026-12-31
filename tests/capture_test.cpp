@@ -62,6 +62,17 @@ void modes() {
     check(pick(usb3, "3840x2160") == "3840x2160@30 nv12", "mode: 4K when asked for");
     check(pick(usb3, "yuyv") == "1920x1080@60 yuyv", "mode: a format when asked for");
     check(chooseMode({}, {}, 1920, 1080) == nullptr, "mode: none to choose from");
+
+    // What Windows lists for a card that has YUYV and MJPEG.
+    std::vector<CaptureMode> windows = {{1920, 1080, 60, 1, PixelFormat::Yuyv},  {1920, 1080, 60, 1, PixelFormat::Nv12},
+                                        {1920, 1080, 60, 1, PixelFormat::Mjpeg}, {2560, 1440, 60, 1, PixelFormat::Nv12},
+                                        {2560, 1440, 60, 1, PixelFormat::Mjpeg}, {1280, 720, 60, 1, PixelFormat::Yuyv},
+                                        {1280, 720, 60, 1, PixelFormat::Nv12}};
+    dropDecoded(windows);
+    check(pick(windows, "") == "1920x1080@60 yuyv" && pick(windows, "nv12 1920x1080") == "1920x1080@60 yuyv",
+          "mode: raw video comes before decoded MJPEG");
+    check(pick(windows, "2560x1440") == "2560x1440@60 nv12" && pick(windows, "1280x720") == "1280x720@60 nv12" &&
+              windows.size() == 6, "mode: NV12 stays where YUYV or MJPEG is missing");
 }
 
 void colors() {
@@ -180,7 +191,7 @@ void soundSync() {
         check(worst < 4, "sound: stays with the picture (ms)" + at, worst);
         check((high - low) * 1e6 < 120, "sound: the speed holds still (ppm)" + at, (high - low) * 1e6);
         check(played > 20000, "sound: no gaps" + at, played);
-        check(buffer.jumps() <= 4, "sound: jumps only at the start and at the change" + at, double(buffer.jumps()));
+        check(buffer.jumps() <= 2, "sound: jumps only at the start, and glides at the change" + at, double(buffer.jumps()));
     }
 }
 

@@ -52,7 +52,7 @@ void automatic() {
     old.usable = false;
     check(chooseCard({hidden, kBuiltIn}, {}).index == 1, "a card that cannot present is passed over");
     check(chooseCard({old, kBuiltIn}, {}).index == 1, "a card that cannot run the passes is passed over");
-    check(chooseCard({hidden}, {}).error.find("present") != std::string::npos, "no card can present: the message");
+    check(chooseCard({hidden}, {}).error.find("show its window") != std::string::npos, "no card can present: the message");
 }
 
 void commandLine() {

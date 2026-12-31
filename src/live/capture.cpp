@@ -75,6 +75,18 @@ const CaptureMode* chooseMode(const std::vector<CaptureMode>& modes, const ModeW
     return best == modes.end() ? nullptr : &*best;
 }
 
+void dropDecoded(std::vector<CaptureMode>& modes) {
+    const std::vector<CaptureMode> all = modes;
+    std::erase_if(modes, [&](const CaptureMode& mode) {
+        const auto has = [&](PixelFormat format) {
+            CaptureMode other = mode;
+            other.format = format;
+            return std::find(all.begin(), all.end(), other) != all.end();
+        };
+        return mode.format == PixelFormat::Nv12 && has(PixelFormat::Mjpeg) && has(PixelFormat::Yuyv);
+    });
+}
+
 CaptureColors captureColors(const CaptureSettings& settings, const CaptureMode& mode, const CaptureColors* driver) {
     CaptureColors colors{mode.height >= 720, false};
     if (mode.format == PixelFormat::Mjpeg) colors = {false, true};

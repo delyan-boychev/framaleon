@@ -366,6 +366,28 @@ class LayoutTests(unittest.TestCase):
 
 
 @unittest.skipUnless(LIVE.is_file(), "framaleon-live not built (needs SDL3 and FFmpeg development files)")
+class NoGraphicsCardTests(unittest.TestCase):
+    """A computer without a usable graphics card: the app says so in plain words and ends."""
+
+    def start(self, driver):
+        with tempfile.TemporaryDirectory() as temp:
+            clip = Path(temp) / "clip.mp4"
+            make_clip(clip, "320x180", 30, 1)
+            result = subprocess.run([str(LIVE), "--config", "none", "--input", str(clip), "--render-to", "none", "--seconds",
+                                     "5"], capture_output=True, text=True, timeout=120,
+                                    env=clean_env(False) | {"VK_DRIVER_FILES": str(driver)})
+        self.assertEqual(result.returncode, 1, result.stderr[-2000:])
+        self.assertIn("No usable graphics card was found", result.stderr)
+
+    def test_no_driver(self):
+        self.start("/no/such/driver.json")
+
+    @unittest.skipUnless(LAVAPIPE.is_file(), "needs lavapipe")
+    def test_only_the_processor(self):
+        self.start(LAVAPIPE)
+
+
+@unittest.skipUnless(LIVE.is_file(), "framaleon-live not built (needs SDL3 and FFmpeg development files)")
 class DemoScriptTests(unittest.TestCase):
     """--demo-script's format, checked without running it (--demo-check)."""
 
@@ -800,6 +822,33 @@ class OutputRateTests(unittest.TestCase):
         rows, _, _ = self.run_offscreen(60, 120, pattern=True, seconds=3)
         counts = self.assert_cadence(frame_runs(rows), {2}, 100)
         self.assertEqual(set(counts), {2})
+
+    def run_vrr(self, vrr, sync="auto", output_fps=60):
+        """A 144 Hz screen with VRR ("on") or without, and the output rate from the settings file."""
+        log, config = Path(self.temp.name) / "vrr.csv", Path(self.temp.name) / "vrr.cfg"
+        config.write_text(f"output.fps={output_fps}\ndisplay.sync={sync}\n")
+        result = subprocess.run([str(LIVE), "--config", str(config), "--input", str(self.clip), "--loop", "--process-size",
+                                 "320x180", "--method", "repeat", "--render-to", "none", "--render-size", "320x180",
+                                 "--refresh", "144", "--render-vrr", vrr, "--seconds", "8", "--timing-log", str(log)],
+                                capture_output=True, text=True, env=clean_env(True), timeout=300)
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        rows = [r for r in csv.DictReader(log.read_text().splitlines()) if r["actual_s"]]
+        end = float(rows[-1]["actual_s"])
+        return sum(float(r["actual_s"]) > end - 2 for r in rows) / 2, result.stderr
+
+    def test_vrr_that_is_not_there(self):
+        rate, log = self.run_vrr("off", sync="vrr")
+        self.assertIn("VRR not active", log)
+        self.assertGreater(rate, 120, "still timed by the frames")   # else every refresh
+
+    def test_120_fps_with_vrr(self):
+        _, log = self.run_vrr("on", output_fps=120)
+        self.assertIn("VRR active", log)
+        self.assertNotIn("needs VRR", log)
+
+    def test_120_fps_without_vrr(self):
+        _, log = self.run_vrr("off", output_fps=120)
+        self.assertIn("Output back to 60 fps: 120 fps needs VRR in fullscreen, or the screen set to 120 Hz", log)
 
     def test_dump_refuses_120(self):
         result = subprocess.run([str(LIVE), "--input", str(self.clip), "--headless", "--dump", "x", "--output-fps",

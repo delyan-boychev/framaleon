@@ -676,7 +676,7 @@ std::pair<double, double> Engine::recentForOne() const {
 void Engine::correctWarmUp() {
     std::lock_guard lock(mutex_);
     int gap = 0;
-    const OutputPlan plan = usualPlan(applied_.rife, gap);
+    const OutputPlan plan = usualPlan(applied_.rife && settings_.rife, gap);
     std::deque<double> usual;
     for (const auto& [length, ms] : gapGpuMs_) {
         if (length == gap) usual.push_back(ms);
@@ -912,7 +912,9 @@ void Engine::renderInterval(int64_t anchor, int64_t next, const OutputPlan& plan
             // Frames left out were not in time either.
             const double delayNeeded = std::max(needMs, leftOutNeedMs_) + options_.latchMs;
             if (intervalsAtRate_ <= kAutoDelaySkip) autoDelay_.restart();
-            else if (settings_.autoDelay && !paused_) setDelay(autoDelay_.add(delayNeeded, settings_.lookaheadMs));
+            else if (settings_.autoDelay && !paused_) {
+                setDelay(autoDelay_.add(delayNeeded, settings_.lookaheadMs, generated || leftOutNeedMs_ > 0));
+            }
             if (intervalsAtRate_ <= kAutoDelaySkip) autoDetail_.restart();
             else if (settings_.autoFlow && paced_ && !paused_ &&
                      autoDetail_.add(delayNeeded, longestDelay(settings_))) {
@@ -1214,6 +1216,8 @@ EngineSnapshot Engine::snapshot() {
     const bool doubled = capture_ && fps_ > 90;   // the card's own rate is the 120 fps grid
     snap.outputMultiple = doubled ? 2 : multiple_;
     snap.outputFps = fps_ * multiple_;
+    if (capture_ && clock_ && clock_->fit().spanSec() > 10) snap.measuredFps = multiple_ / clock_->fit().period();
+    const bool rife = applied_.rife && settings_.rife;   // turned off, it stays built
     const int gap = gaps_.empty() ? 2 : std::max(1, int(std::lround(median(gaps_))));
     for (int m = 1; m <= 2; ++m) {
         RateOption& option = snap.rateAt[size_t(m)];
@@ -1221,7 +1225,7 @@ EngineSnapshot Engine::snapshot() {
         option.gridFps = halved ? fps_ / 2 : fps_;
         option.gap = halved ? std::max(1, gap / 2) : gap;
         option.multiple = doubled ? 1 : m;
-        option.plan = planOutputInterval(option.gap, false, false, halved ? options_.maxGap : maxGap_, applied_.rife,
+        option.plan = planOutputInterval(option.gap, false, false, halved ? options_.maxGap : maxGap_, rife,
                                          option.multiple, FramePipeline::kMaxGenerated);
     }
     snap.generatedPerInterval = snap.rateAt[size_t(snap.outputMultiple)].plan.generated;
@@ -1230,6 +1234,7 @@ EngineSnapshot Engine::snapshot() {
     snap.fixedMs = fixedMs_;
     snap.outputMs = outputMs_;
     snap.outWidth = outWidth_;
+    snap.enlarged = upscaledSize(options_.width, options_.height, windowWidth_, windowHeight_).width > options_.width;
     snap.outHeight = outHeight_;
     snap.upscaleFits = upscaleFits_;
     snap.fpsIn = perSecond(realTimes_, now);
@@ -1264,6 +1269,7 @@ EngineSnapshot Engine::snapshot() {
     snap.rebuilding = rebuilding_;
     snap.paused = paused_;
     snap.applied = applied_;
+    snap.applied.rife = rife;
     snap.vramBytes = context_.deviceBytes();
     return snap;
 }

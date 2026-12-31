@@ -226,7 +226,9 @@ bool VkContext::init(const ContextOptions& options, std::string& error) {
     instanceInfo.ppEnabledExtensionNames = instanceExtensions.data();
     if (const VkResult result = vkCreateInstance(&instanceInfo, nullptr, &instance_); result != VK_SUCCESS) {
         instance_ = VK_NULL_HANDLE;
-        return failed(error, "vkCreateInstance", result);
+        if (result != VK_ERROR_INCOMPATIBLE_DRIVER) return failed(error, "vkCreateInstance", result);
+        error = kNoGraphicsCard;   // no driver is installed
+        return false;
     }
     if (validate) {
         if (auto createMessenger = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(

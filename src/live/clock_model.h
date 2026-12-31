@@ -75,6 +75,11 @@ public:
     // sound should jump.
     bool add(double errorSec, double now);
     double ratio() const { return 1 + correction_; }   // how fast to play
+    // The error was taken away by other means. Keeps what was learned about the speed.
+    void arrived() {
+        filtered_ = correction_ = 0;
+        time_ = -1;
+    }
 
 private:
     static constexpr double kResyncSec = 0.040;        // as in GStreamer

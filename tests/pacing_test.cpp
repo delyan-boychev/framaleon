@@ -169,6 +169,10 @@ void syncAndAdvice() {
           "sync: auto, 60 on 144, no VRR -> back to every refresh");
     check(chooseSync(SyncMode::Refresh, uneven, VrrState::Active) == Sync::Refresh, "sync: forced every refresh");
     check(chooseSync(SyncMode::Vrr, even, VrrState::Unknown) == Sync::Frame, "sync: forced VRR");
+    check(chooseSync(SyncMode::Vrr, uneven, VrrState::Active) == Sync::Frame, "sync: forced VRR, active");
+    check(chooseSync(SyncMode::Vrr, uneven, VrrState::Inactive) == Sync::Refresh, "sync: forced VRR, but there is none");
+    check(screenNeeded(60, 119.88) == "needs a 120 Hz screen", "120 fps on 60 Hz: the hint");
+    check(screenNeeded(144, 119.88) == "needs VRR in fullscreen, or the screen set to 120 Hz", "120 fps on 144 Hz: the hint");
 
     struct Expect {
         double refresh, fps;
@@ -200,6 +204,20 @@ void syncAndAdvice() {
                         (*e.inAdvice ? advice.advice.find(e.inAdvice) != std::string::npos : advice.advice.empty());
         check(ok, "advice: " + advice.summary + (advice.advice.empty() ? "" : " | " + advice.advice));
     }
+    const double ntsc = 60000.0 / 1001;
+    const std::vector<double> tv = {24, 30, 50, ntsc, 60, 120};
+    check(std::abs(slipSeconds(60, ntsc) - 16.68) < 0.01 && std::abs(slipSeconds(ntsc, 60) - 16.68) < 0.01,
+          "slip: 59.94 and 60 differ by a frame every 17 s", slipSeconds(60, ntsc));
+    check(slipSeconds(60.003, 60) == 0 && slipSeconds(120, ntsc) == 0 && slipSeconds(144, ntsc) == 0,
+          "slip: none between two clocks of the same rate, nor at 120 Hz and up");
+    check(adviseSlip(60, ntsc, 60, tv).find("59.94 frames a second, so one is shown twice every 17 seconds") !=
+                  std::string::npos && adviseSlip(60, ntsc, 60, tv).find("set the screen to 59.94 Hz") != std::string::npos,
+          "slip: " + adviseSlip(60, ntsc, 60, tv));
+    check(adviseSlip(ntsc, 60, ntsc, tv).find("left out every 17 seconds") != std::string::npos &&
+              adviseSlip(ntsc, 60, ntsc, tv).find("to 60.00 Hz") != std::string::npos, "slip: 60 fps on a 59.94 Hz screen");
+    check(adviseSlip(60, ntsc, 60, {50, 60}).empty() && adviseSlip(ntsc, ntsc, ntsc, tv).empty() &&
+              adviseSlip(60, ntsc, ntsc, {ntsc, 60}).empty() && adviseSlip(0, ntsc, 60, tv).empty(),
+          "slip: no advice without a better rate");
     check(!outputFitsDisplay(60, 120, VrrState::Unknown) && outputFitsDisplay(120, 120, VrrState::Unknown) &&
               outputFitsDisplay(240, 120, VrrState::Unknown) && outputFitsDisplay(120, 119.88, VrrState::Unknown) &&
               !outputFitsDisplay(144, 120, VrrState::Inactive) && outputFitsDisplay(144, 120, VrrState::Active) &&
@@ -325,8 +343,10 @@ void fittedTargets() {
 }
 
 // Auto delay: feeds `count` intervals that need about `need` ms, every `spike`th one 20 ms more. Returns the delay after.
-double feed(AutoDelay& automatic, double delay, double need, int count, int spike = 0) {
-    for (int i = 0; i < count; ++i) delay = automatic.add(need + i % 3 * 0.1 + (spike && i % spike == 0 ? 20 : 0), delay);
+double feed(AutoDelay& automatic, double delay, double need, int count, int spike = 0, bool generated = true) {
+    for (int i = 0; i < count; ++i) {
+        delay = automatic.add(need + i % 3 * 0.1 + (spike && i % spike == 0 ? 20 : 0), delay, generated);
+    }
     return delay;
 }
 
@@ -336,8 +356,7 @@ void autoDelay() {
         check(feed(automatic, 48, need, 89) == 48 && !automatic.settled(), "auto delay: measures first", need);
         const double delay = feed(automatic, 48, need, 1);
         check(delay == want && automatic.settled(), "auto delay: the need and a little more, from 30 to 75 ms", delay);
-        check(feed(automatic, delay, need, 900) == delay && feed(automatic, delay, 5, 900) == delay,
-              "auto delay: stays, also when less would do", need);
+        check(feed(automatic, delay, need, 3600) == delay, "auto delay: then stays", need);
     }
     check(AutoDelay::first(48, 0) == 48 && AutoDelay::first(48, 16.7) == 64.7 && AutoDelay::first(71, 16.7) == 71,
           "auto delay: begins with the saved delay, or the usual one and the lead");
@@ -354,6 +373,29 @@ void autoDelay() {
     check(delay == 58, "auto delay: up after 6 slow seconds", delay);
     automatic.restart();
     check(feed(automatic, delay, 40, 90) == 43, "auto delay: down again after a change", delay);
+
+    AutoDelay calm;
+    delay = feed(calm, feed(calm, 48, 40, 90), 56, 180);
+    check(delay == 59 && feed(calm, delay, 40, 810) == 59, "auto delay: a slow scene, and not yet calm for 30 s", delay);
+    check(feed(calm, delay, 56, 90) == 59 && feed(calm, delay, 40, 899) == 59, "auto delay: a slow moment begins the 30 s anew");
+    delay = feed(calm, delay, 40, 1);
+    check(delay == 43 && feed(calm, delay, 40, 3600) == 43, "auto delay: down after 30 calm seconds", delay);
+    check(feed(calm, 48, 40, 3600) == 48, "auto delay: not down for less than 6 ms");
+    // A menu at 60 fps, for which nothing is generated.
+    AutoDelay menu;
+    delay = feed(menu, 48, 5, 850, 0, false);
+    check(delay == 48 && !menu.settled(), "auto delay: a menu before the game does not count", delay);
+    check(feed(menu, delay, 38, 90) == 41, "auto delay: the game does", 41);
+    AutoDelay fast;
+    delay = feed(fast, 48, 5, 900, 0, false);
+    check(delay == 30 && feed(fast, delay, 5, 3600, 0, false) == 30, "auto delay: a 60 fps game gets a short one", delay);
+    check(feed(fast, delay, 38, 9) == 30 && feed(fast, delay, 38, 10) == 48, "auto delay: back at once when frames are made", 48);
+    // A game that is slow again and again: down after 30 s, then after 60 s.
+    AutoDelay often;
+    delay = feed(often, feed(often, 48, 40, 90), 56, 180);
+    delay = feed(often, feed(often, delay, 40, 900), 56, 180);
+    check(delay == 59 && feed(often, delay, 40, 1799) == 59 && feed(often, 59, 40, 1) == 43,
+          "auto delay: waits longer when going down did not last", delay);
 }
 
 // Motion detail Auto goes lower after 6 seconds with many late frames, and not for less.
