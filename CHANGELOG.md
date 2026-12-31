@@ -23,6 +23,8 @@ options stop working as before, the second for new features, the third for fixes
 - On Windows, automatic could pick a capture card's compressed picture with the wrong brightness, although the card also offers
   it uncompressed.
 - A menu at 60 fps made the automatic display delay too short, so frames were late when the game went on.
+- With frame generation turned off, the overlay still showed RIFE and HUD protection as on.
+- Changing the window size or the upscaling while frame generation was off could make frames late after turning it on again.
 
 ## 1.1.0 (2026-12-27)
 
