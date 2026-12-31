@@ -91,6 +91,8 @@ double evenRefreshBelow(double refreshHz, double outputFps);
 
 // Whether the display can show an output rate evenly.
 bool outputFitsDisplay(double refreshHz, double outputFps, VrrState vrr);
+// What a screen that does not fit lacks, as in "120 fps needs a 120 Hz screen".
+std::string screenNeeded(double refreshHz, double outputFps);
 
 // Below kRefuseHeadroom 120 fps output is refused; below kWarnHeadroom it is offered with a warning.
 constexpr double kRefuseHeadroom = 0.15, kWarnHeadroom = 0.20;

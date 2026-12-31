@@ -531,7 +531,12 @@ void Ui::watchOutputBudget(Engine* engine, double now, UiActions& actions) {
     const OutputCost cost = estimateOutputCost(engine_, 2, engine_.longestDelayMs, pacing_.latchMs, fits);
     std::string why;
     if (!fits && present_.refreshHz > 0) {
-        why = format("Output back to 60 fps: 120 fps needs a 120 or 240 Hz display (now %.0f Hz)", present_.refreshHz);
+        // On a faster screen, first see whether it has VRR.
+        const bool looking = pacing_.vrr == VrrState::Unknown && present_.refreshHz > engine_.outputFps;
+        if (overBudgetSince_ < 0) overBudgetSince_ = now;
+        if (!looking || now - overBudgetSince_ >= 5.0) {
+            why = "Output back to 60 fps: 120 fps " + screenNeeded(present_.refreshHz, engine_.outputFps);
+        }
     } else if (cost.measured && (cost.headroom99 < kRefuseHeadroom || (engine_.delaySettled && engine_.lateRecent >= 2))) {
         // Late frames count too: the GPU time alone can fit while frames still miss their vblanks.
         if (overBudgetSince_ < 0) overBudgetSince_ = now;

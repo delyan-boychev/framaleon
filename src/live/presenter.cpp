@@ -100,8 +100,7 @@ void Presenter::setRefresh(double hz) {
 }
 
 void Presenter::setSync(Sync sync, double outputFps) {
-    // The simulated display has a fixed refresh.
-    if (offscreen_) sync = Sync::Refresh;
+    if (offscreen_ && !options_.renderVrr) sync = Sync::Refresh;
     if (sync == sync_ && outputFps == outputFps_) return;
     sync_ = sync;
     outputFps_ = outputFps > 0 ? outputFps : 60;
@@ -531,6 +530,15 @@ void Presenter::flushRows(bool all) {
     if (all && log_.is_open()) log_.flush();
 }
 
+// With Sync::Frame: until just before the frame's time.
+void Presenter::waitUntilDue(double desired) {
+    constexpr double kLead = 0.001;
+    const double now = hostSeconds(), wake = std::min(desired - kLead, now + 0.25);
+    if (sync_ != Sync::Frame || !(desired > 0) || wake <= now) return;
+    sleepFor(wake - now);
+    waitMs_ += (hostSeconds() - now) * 1e3;
+}
+
 double Presenter::beginFrame(double desired) {
     frameStart_ = hostSeconds();
     waitMs_ = acquireMs_ = latchMs_ = 0;
@@ -541,8 +549,7 @@ double Presenter::beginFrame(double desired) {
         if (clockStart_ < 0) clockStart_ = frameStart_ + p;
         // The frame starts once all but `queued - 1` of the earlier ones are on the simulated screen.
         while (pendingShow_.size() >= size_t(options_.queued)) {
-            const auto [id, vblank] = pendingShow_.front();
-            const double at = clockStart_ + double(vblank) * p;
+            const auto [id, at] = pendingShow_.front();
             const double started = hostSeconds();
             sleepFor(at - started);
             const double waited = (hostSeconds() - started) * 1e3;
@@ -551,10 +558,11 @@ double Presenter::beginFrame(double desired) {
             shown(id, at, waited);
         }
         flushRows(false);
+        waitUntilDue(desired);
         // The vblank after the last one taken, or the next one if that has passed.
         const double now = hostSeconds();
         targetIndex_ = std::max(assignedVblank_ + 1, int64_t(std::floor((now - clockStart_) / p)) + 1);
-        target_ = clockStart_ + double(targetIndex_) * p;
+        target_ = sync_ == Sync::Frame && desired > 0 ? std::max(desired, now) : clockStart_ + double(targetIndex_) * p;
         if (previousTarget_ >= 0) targetVblank_ += std::max<int64_t>(1, std::llround((target_ - previousTarget_) / p));
         previousTarget_ = target_;
         return target_;
@@ -585,16 +593,9 @@ double Presenter::beginFrame(double desired) {
         flushRows(false);
     }
     const double p = countPeriod();
-    double now = hostSeconds();
+    waitUntilDue(desired);
+    const double now = hostSeconds();
     if (sync_ == Sync::Frame && desired > 0) {
-        // Present just before the frame's time.
-        constexpr double kLead = 0.001;
-        const double wake = std::min(desired - kLead, now + 0.25);
-        if (wake > now) {
-            sleepFor(wake - now);
-            waitMs_ += (hostSeconds() - now) * 1e3;
-            now = hostSeconds();
-        }
         target_ = std::max(desired, now);
     } else if (lastActual_ >= 0) {
         // A present on the Mac cannot make the very next refresh.
@@ -772,7 +773,8 @@ void Presenter::endFrame(const PresentContent& content) {
         if (now > clockStart_ + double(vblank) * p) vblank = int64_t(std::floor((now - clockStart_) / p)) + 1;
         slot.vblank = assignedVblank_ = vblank;
         slot.content = content.image && content.image->image;
-        pendingShow_.emplace_back(id, vblank);
+        const bool follows = options_.renderVrr.value_or(false) && sync_ == Sync::Frame;
+        pendingShow_.emplace_back(id, follows ? std::max(now, target_) : clockStart_ + double(vblank) * p);
         queueLock = {};
         const double presented = hostSeconds();
         Row row;

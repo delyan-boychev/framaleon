@@ -285,6 +285,7 @@ It lists your graphics cards, marks the one Framaleon uses, and shows what each 
 | Colours or blacks look wrong | Set the colours and the black level under Input, Advanced. |
 | "Windows does not let this app use the camera" | Click "Open the camera settings" and turn on access for desktop apps. If it is on, an antivirus program with webcam protection may block the card. |
 | The app shows no card, but found a webcam | If it is your capture card, choose it under Input, Card. |
+| "No usable graphics card was found" | Framaleon needs a graphics card with Vulkan 1.2. If your computer has one, install or update its driver. |
 | No sound | The Input tab says why. If the card's sound was not found, choose it under Input, Sound from. If it is not listed, check that the card's driver installed its sound too: some drivers do that in a separate step. |
 | Sound and picture are apart | Move the audio offset. |
 | The wrong graphics card is used | Choose one under Picture, Advanced, or with `--gpu`. `doctor` lists the names. |

@@ -52,8 +52,7 @@ void FramePipeline::setUp() {
     // For tests only.
     const char* allowSoftware = std::getenv("FRAMALEON_ALLOW_SOFTWARE");
     if (context_.isSoftware() && !(allowSoftware && std::string(allowSoftware) == "1")) {
-        throw std::runtime_error("Vulkan selected a software device. Use a hardware Vulkan device or --method repeat "
-                                 "--sharpen 0.");
+        throw std::runtime_error(kNoGraphicsCard);   // the processor would be far too slow
     }
     std::fprintf(stderr, "Framaleon Vulkan device: %s\n", context_.deviceName().c_str());
     const uint32_t w = options.width, h = options.height, ow = options.outWidth, oh = options.outHeight;

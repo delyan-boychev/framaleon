@@ -154,7 +154,8 @@ struct AppOptions {
         "  --dump FILE [--headless]             the output frames as raw NV12, --output-size WxH\n"
         "  --render-to FILE.mp4|none            off screen (needs --seconds): the presented frames, overlay included,\n"
         "                                       as H.264 video, one per vblank of a simulated display\n"
-        "  --render-size WxH                    its window size (default 1920x1080); --refresh HZ (default 60)\n"
+        "  --render-size WxH                    its window size (default 1920x1080); --refresh HZ (default 60);\n"
+        "                                       --render-vrr on|off: try VRR with it\n"
         "  --render-qp N, --render-preset P     H.264 constant QP (default 18), NVENC preset p1..p7 (default p5)\n"
         "  --demo-script FILE                   drive the UI from a timed script (DemoScript in src/live/live_app.cpp)\n"
         "  --demo-check                         only check and print the --demo-script, then exit (1: mistakes)\n"
@@ -271,6 +272,7 @@ AppOptions parseOptions(int argc, char** argv) {
         else if (arg == "--ui-scale") options.uiScale = float(std::atof(value()));
         else if (arg == "--config") options.config = value();
         else if (arg == "--render-to") options.presenter.renderTo = value();
+        else if (arg == "--render-vrr") options.presenter.renderVrr = std::string_view(value()) == "on";
         else if (arg == "--render-size") {
             if (!parseSize(value(), options.presenter.renderWidth, options.presenter.renderHeight)) {
                 usage("bad --render-size");
@@ -1017,7 +1019,11 @@ int runWindowed(const AppOptions& options) {
         }
         window = SDL_CreateWindowWithProperties(wanted);
         SDL_DestroyProperties(wanted);
-        if (!window) throw std::runtime_error(std::string("SDL_CreateWindow: ") + SDL_GetError());
+        if (!window) {
+            const std::string why = SDL_GetError();
+            const bool vulkan = why.find("ulkan") != std::string::npos;   // SDL asks the driver first
+            throw std::runtime_error(vulkan ? kNoGraphicsCard : "SDL_CreateWindow: " + why);
+        }
         setAppIcon(window);
         SDL_SetWindowMinimumSize(window, std::min(options.windowWidth, 640), std::min(options.windowHeight, 360));
     }
@@ -1085,6 +1091,7 @@ int runWindowed(const AppOptions& options) {
     };
     contextOptions.presentQueue = options.presentQueue;
     int status = 0;
+    std::string failure;
     {
         VkContext context;
         std::string error;
@@ -1142,10 +1149,10 @@ int runWindowed(const AppOptions& options) {
             if (!given("--repeats")) engineOptions.repeats = saved.repeats;
             if (!given("--output-fps")) engineOptions.outputMultiple = saved.outputMultiple;
         }
-        // A saved 120 fps choice falls back to 60 when this display cannot show it evenly.
+        // A saved 120 fps choice falls back to 60 on a slower display. A faster one may have VRR (Ui::watchOutputBudget).
         if (engineOptions.outputMultiple > 1 && !options.given.count("--output-fps") &&
-            !fitRefresh(presenter.refreshHz(), 60.0 * engineOptions.outputMultiple).even) {
-            std::fprintf(stderr, "Framaleon live: %.0f fps output does not divide %.3f Hz: starting at 60 fps\n",
+            presenter.refreshHz() < 0.99 * 60 * engineOptions.outputMultiple) {
+            std::fprintf(stderr, "Framaleon live: %.0f fps output is too much for %.3f Hz: starting at 60 fps\n",
                          60.0 * engineOptions.outputMultiple, presenter.refreshHz());
             engineOptions.outputMultiple = 1;
         }
@@ -1457,8 +1464,9 @@ int runWindowed(const AppOptions& options) {
             const double outputFps = engine ? engine->outputFps() : patternFps;
             const PacingKey key{presenter.refreshHz(), outputFps, fullscreen, ui.config().sync};
             if (!(key == pacingKey)) {
+                const bool sameScreen = PacingKey{key.refresh, pacingKey.output, key.fullscreen, key.mode} == pacingKey;
+                if (!sameScreen) vrr = VrrState::Unknown;   // another output rate does not change what the screen can do
                 pacingKey = key;
-                vrr = VrrState::Unknown;
                 pacingSince = hostSeconds();
             }
             const RefreshFit fit = fitRefresh(presenter.refreshHz(), outputFps);
@@ -1575,8 +1583,7 @@ int runWindowed(const AppOptions& options) {
             }
             engine->printSummary();
             engine->stop();
-            status = engine->failed() ? 1 : 0;
-            if (engine->failed()) runMarker.failed(engine->failure());
+            failure = engine->failure();
             if (layout && layout->violations() > 0) {
                 std::fprintf(stderr, "Framaleon live: layout check: %lld violations\n", (long long)layout->violations());
                 status = 2;
@@ -1606,12 +1613,13 @@ int runWindowed(const AppOptions& options) {
         SDL_DestroyWindow(window);
     }
     SDL_Quit();
-    if (status != 1) runMarker.closed();
+    if (failure.empty()) runMarker.closed();
     if (updater->atClose() && updater->install(false)) {
         updater->write(config);
         saveConfig(configPath, config);
     }
     reporter.finish(3);
+    if (!failure.empty()) throw std::runtime_error(failure);
     return status;
 }
 
@@ -1662,6 +1670,7 @@ int listDevices() {
 int main(int argc, char** argv) {
     writeMessagesAtOnce();
     useOwnVulkanDriver();
+    bool played = false;   // in a window, by a person
     try {
         const AppOptions options = parseOptions(argc, argv);
         if (options.demoCheck) {
@@ -1678,10 +1687,18 @@ int main(int argc, char** argv) {
         DWORD process;
         if (GetConsoleProcessList(&process, 1) == 1) FreeConsole();
 #endif
+        played = options.presenter.renderTo.empty() && options.seconds <= 0;
+#ifdef _WIN32
+        if (!LoadLibraryW(L"vulkan-1.dll")) throw std::runtime_error(kNoGraphicsCard);
+#endif
         return runWindowed(options);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "Framaleon live: %s\n", error.what());
         runMarker.failed(error.what());
+        if (played) {
+            SDL_Quit();   // a fullscreen window would cover the message
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Framaleon has to close", error.what(), nullptr);
+        }
         return 1;
     }
 }

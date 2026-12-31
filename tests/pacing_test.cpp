@@ -169,6 +169,10 @@ void syncAndAdvice() {
           "sync: auto, 60 on 144, no VRR -> back to every refresh");
     check(chooseSync(SyncMode::Refresh, uneven, VrrState::Active) == Sync::Refresh, "sync: forced every refresh");
     check(chooseSync(SyncMode::Vrr, even, VrrState::Unknown) == Sync::Frame, "sync: forced VRR");
+    check(chooseSync(SyncMode::Vrr, uneven, VrrState::Active) == Sync::Frame, "sync: forced VRR, active");
+    check(chooseSync(SyncMode::Vrr, uneven, VrrState::Inactive) == Sync::Refresh, "sync: forced VRR, but there is none");
+    check(screenNeeded(60, 119.88) == "needs a 120 Hz screen", "120 fps on 60 Hz: the hint");
+    check(screenNeeded(144, 119.88) == "needs VRR in fullscreen, or the screen set to 120 Hz", "120 fps on 144 Hz: the hint");
 
     struct Expect {
         double refresh, fps;

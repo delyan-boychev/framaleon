@@ -32,6 +32,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,6 +52,7 @@ struct PresenterOptions {
     int renderQp = 18;
     std::string renderPreset = "p5";   // NVENC preset (p1 fastest .. p7 best)
     double renderRefresh = 60;   // the simulated display's refresh rate
+    std::optional<bool> renderVrr;   // whether it has VRR; not given: always Sync::Refresh
 };
 
 // Waits without a busy loop. The standard library is up to 2 ms late on Windows, SDL uses a finer timer there.
@@ -170,6 +172,7 @@ private:
     // Display timing on MoltenVK (presenter_times.cpp).
     void readTimes();
     void waitForRoom();
+    void waitUntilDue(double desired);
     int ahead() const { return pastTiming_ && sync_ == Sync::Refresh ? 1 : 0; }   // refreshes macOS needs on top
     bool believable(double time) const;
 
@@ -225,7 +228,7 @@ private:
     std::vector<BufferRes> readback_;     // per in-flight slot
     double clockStart_ = -1;              // host time of simulated vblank 0
     int64_t targetIndex_ = 0, assignedVblank_ = -1;
-    std::deque<std::pair<uint64_t, int64_t>> pendingShow_;   // (id, simulated vblank) not yet passed
+    std::deque<std::pair<uint64_t, double>> pendingShow_;   // (id, when it is on the simulated screen), still to come
     struct PipeCloser {
         void operator()(FILE* pipe) const;
     };

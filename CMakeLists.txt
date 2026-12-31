@@ -244,7 +244,9 @@ if(FRAMALEON_LIVE)
             set(FRAMALEON_CAPTURE src/live/capture_mediafoundation.cpp src/live/captured_picture.cpp)
             # Windows N comes without Media Foundation. The app starts there too, only capture cards don't work.
             target_link_libraries(framaleon-live PRIVATE mf mfplat mfreadwrite mfuuid ole32 cfgmgr32 runtimeobject delayimp)
-            target_link_options(framaleon-live PRIVATE /DELAYLOAD:mf.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
+            # Without a graphics driver there is no vulkan-1.dll. The app then says so itself.
+            target_link_options(framaleon-live PRIVATE /DELAYLOAD:mf.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll
+                                                       /DELAYLOAD:vulkan-1.dll)
         endif()
         if(FRAMALEON_CAPTURE)
             target_sources(framaleon-live PRIVATE ${FRAMALEON_CAPTURE} src/live/http.cpp)

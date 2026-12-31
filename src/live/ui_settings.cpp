@@ -29,7 +29,7 @@ struct Help {
 };
 constexpr Help kGeneration{"Adds new frames between the game's own for smoother motion.", "High", "On"};
 constexpr Help kMotion{"Higher handles fast motion better.", "High", "High"};
-constexpr Help kOutput{"How many frames per second you see. 120 needs a 120 Hz screen.", "High at 120", "60 fps"};
+constexpr Help kOutput{"How many frames per second you see. 120 needs a 120 Hz screen, or a faster one with VRR.", "High at 120", "60 fps"};
 constexpr Help kHud{"Keeps text and HUD sharp.", "Medium", "On"};
 constexpr Help kHudStrength{"Higher keeps the HUD steadier. Lower it if parts of the scene stick.", "None", "Normal"};
 constexpr Help kUpscaling{"Fits the picture to a larger screen with less blur.", "Depends on the screen's size", "Lanczos"};
@@ -222,7 +222,7 @@ void Ui::drawOutputRate(LiveSettings& settings, bool& changed) {
     const std::string name = format("%.0f fps", fps[2]);
     const ImVec4& color = settings.outputMultiple == 2 ? kAmber : kGrey;
     if (!high.fitsDisplay) {
-        note(color, name + format(" needs a %.0f Hz screen.", std::round(fps[2] / 10) * 10));
+        note(color, name + " " + screenNeeded(present_.refreshHz, fps[2]) + ".");
     } else if (high.known && high.p99 < high.budget.throughputMs * (1 - kRefuseHeadroom)) {
         note(color, name + " needs a longer display delay. Try Smooth.");
     } else if (high.known) {

@@ -17,12 +17,16 @@ options stop working as before, the second for new features, the third for fixes
 - Upscaling is greyed out while the window is no larger than the picture.
 - The help for the black level says what to do when the picture is too dark on a TV.
 - When the card's sound is not found, the app says what to check.
+- When the app cannot start, for example without a usable graphics card, a window says why. Before, it just closed.
+- On a faster screen without VRR, the app says what 120 fps output needs there.
 
 ### Fixed
 
 - On Windows, automatic could pick a capture card's compressed picture with the wrong brightness, although the card also offers
   it uncompressed.
 - A menu at 60 fps made the automatic display delay too short, so frames were late when the game went on.
+- 120 fps output works on 144 and 165 Hz screens with VRR. Before, it went straight back to 60 fps.
+- With Sync on VRR but no VRR on the screen, frames are timed by the screen's refresh again and come more evenly.
 - With frame generation turned off, the overlay still showed RIFE and HUD protection as on.
 - Changing the window size or the upscaling while frame generation was off could make frames late after turning it on again.
 

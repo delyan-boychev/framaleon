@@ -122,9 +122,11 @@ GpuChoice chooseCard(const std::vector<GpuCard>& cards, const GpuWish& wish) {
     choice.missing = saved;
     if (choice.index >= 0) return choice;
     const bool any = std::any_of(cards.begin(), cards.end(), [](const GpuCard& card) { return card.usable; });
-    choice.error = cards.empty() ? "No Vulkan devices found"
-                   : any         ? "No Vulkan device can both run Framaleon and present to the window"
-                                 : "No Vulkan device supports the required storage-image features";
+    choice.error = cards.empty() ? kNoGraphicsCard
+                   : any         ? "No graphics card can both run Framaleon and show its window.\n"
+                                   "Plug the screen into the graphics card that is to run it."
+                                 : "The graphics card lacks something that Framaleon needs.\n"
+                                   "A newer driver may help.";
     return choice;
 }
 

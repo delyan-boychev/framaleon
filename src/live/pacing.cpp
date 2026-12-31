@@ -124,7 +124,7 @@ VrrState detectVrr(const std::vector<double>& intervalsMs, double outputFps, dou
 Sync chooseSync(SyncMode mode, const RefreshFit& fit, VrrState vrr) {
     switch (mode) {
     case SyncMode::Refresh: return Sync::Refresh;
-    case SyncMode::Vrr: return Sync::Frame;
+    case SyncMode::Vrr: return vrr != VrrState::Inactive ? Sync::Frame : Sync::Refresh;
     default:
         // Pace by frames only where it can help and VRR has not been ruled out.
         return !fit.even && vrr != VrrState::Inactive ? Sync::Frame : Sync::Refresh;
@@ -162,6 +162,12 @@ double evenRefreshBelow(double refreshHz, double outputFps) {
 bool outputFitsDisplay(double refreshHz, double outputFps, VrrState vrr) {
     if (fitRefresh(refreshHz, outputFps).even) return true;
     return vrr == VrrState::Active && refreshHz >= outputFps * 0.99;
+}
+
+std::string screenNeeded(double refreshHz, double outputFps) {
+    const double wanted = std::round(outputFps / 10) * 10;
+    return refreshHz < outputFps * 0.99 ? format("needs a %.0f Hz screen", wanted)
+                                        : format("needs VRR in fullscreen, or the screen set to %.0f Hz", wanted);
 }
 
 DisplayAdvice adviseDisplay(double refreshHz, double outputFps, Sync sync, VrrState vrr) {

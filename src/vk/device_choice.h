@@ -17,6 +17,10 @@ struct GpuCard {
     bool presents = true;   // it can show pictures in the window
 };
 
+// Shown to the user as they are, also in a message window.
+constexpr const char* kNoGraphicsCard = "No usable graphics card was found. Framaleon needs one with Vulkan 1.2.\n"
+                                        "If your computer has one, install or update its driver.";
+
 struct GpuWish {
     std::string given;            // --gpu: a UUID, a name, or a part of one
     int forced = -1;              // FRAMALEON_VK_DEVICE, for tests: a position in the list
