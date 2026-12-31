@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Framaleon VERSION 1.1.0 LANGUAGES C CXX)
+project(Framaleon VERSION 1.2.0 LANGUAGES C CXX)
 set(FRAMALEON_VERSION "${PROJECT_VERSION}")   # with "-dev" between releases
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)   # for scripts/lint.py
