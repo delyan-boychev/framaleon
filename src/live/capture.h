@@ -97,6 +97,10 @@ bool parseModeWish(const std::string& text, ModeWish& wish);
 const CaptureMode* chooseMode(const std::vector<CaptureMode>& modes, const ModeWish& wish, uint32_t width,
                               uint32_t height);
 
+// Windows lists an NV12 mode beside every MJPEG one, which is that picture decoded. A card may also have an NV12 mode of
+// its own, and the two look the same. Leaves out those that the card has in YUYV as well, which is never worse.
+void dropDecoded(std::vector<CaptureMode>& modes);
+
 struct CaptureSettings {
     std::string device;            // a name or an id; "" the first card
     std::string mode;              // a ModeWish; "" automatic

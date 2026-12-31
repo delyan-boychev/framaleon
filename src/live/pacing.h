@@ -79,6 +79,13 @@ struct DisplayAdvice {
 };
 DisplayAdvice adviseDisplay(double refreshHz, double outputFps, Sync sync, VrrState vrr);
 
+// 59.94 fps on a 60 Hz screen: every so many seconds a frame is shown twice, or left out the other way round. Returns
+// the seconds, or 0 if that hardly ever happens or is too short to see. Both rates are measured ones.
+double slipSeconds(double refreshHz, double outputFps);
+
+// What to tell the user about that, or "" if none of the rates the screen offers is better than the one it is set to.
+std::string adviseSlip(double refreshHz, double outputFps, double setHz, const std::vector<double>& offeredHz);
+
 // The highest refresh rate at or below `refreshHz` that shows `outputFps` evenly, or 0.
 double evenRefreshBelow(double refreshHz, double outputFps);
 
@@ -120,8 +127,8 @@ private:
     bool wasLate_ = false;
 };
 
-// Finds the shortest display delay that this computer can keep. It settles once, after a few seconds, and then only goes
-// up: a delay that keeps changing would be seen and heard.
+// Finds the shortest display delay that this computer can keep. It settles after a few seconds. Each change is seen and
+// heard, so it then goes up only for lasting lateness, and down again only after a calm half minute.
 class AutoDelay {
 public:
     static constexpr double kMinMs = 30, kMaxMs = 75;   // more than kMaxMs feels too slow to play
@@ -129,15 +136,25 @@ public:
     static double first(double delayMs, double leadMs) { return delayMs == kUsualDelayMs ? delayMs + leadMs : delayMs; }
     // Measures again: the work per frame has changed.
     void restart();
-    // needMs: the delay that would have been just enough for an interval's frames. Returns the delay to use from now on.
-    double add(double needMs, double delayMs);
+    // needMs: the delay that would have been just enough for an interval's frames. generated: some of them had to be made.
+    // Returns the delay to use from now on.
+    double add(double needMs, double delayMs, bool generated);
     bool settled() const { return settled_; }
 
 private:
     static constexpr size_t kWindow = 90;   // intervals; 3 s of a 30 fps game
     static constexpr double kSpareMs = 2;
+    static constexpr double kWorthMs = 6;   // the least that is worth going down for
+    static constexpr int kCalm = 10, kMaxCalm = 80;   // windows before it goes down: 30 s, and 4 minutes at most
     std::vector<double> needs_;
     bool settled_ = false, wasLate_ = false;
+    int calm_ = 0, wait_ = kCalm;   // windows in a row that needed clearly less, and how many it takes
+    int sinceDown_ = kMaxCalm;
+    double calmMs_ = 0;   // the most that the calm ones needed
+    size_t made_ = 0;     // intervals of this window with generated frames
+    double before_ = 0;   // the delay before a menu or another 60 fps scene brought it down
+    bool measured_ = false;   // with generated frames
+    void waitLonger();
 };
 
 // Whether pictures may be handed over before they are finished (Engine::setHandOver). They are a refresh late while

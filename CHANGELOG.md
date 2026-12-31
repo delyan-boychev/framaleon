@@ -3,6 +3,26 @@
 The versions follow [Semantic Versioning](https://semver.org): the first number changes when settings or command-line
 options stop working as before, the second for new features, the third for fixes.
 
+## 1.2.0 (not released yet)
+
+### New
+
+- When the console sends 59.94 frames a second and the screen shows 60, the Display tab says so and which rate to set.
+- Windows and Linux are no longer a preview: we played on both with a real capture card.
+
+### Better
+
+- The automatic display delay comes down again after about half a minute without slow moments. Before, it stayed high.
+- The sound glides to a new display delay instead of jumping.
+- Upscaling is greyed out while the window is no larger than the picture.
+- The help for the black level says what to do when the picture is too dark on a TV.
+
+### Fixed
+
+- On Windows, automatic could pick a capture card's compressed picture with the wrong brightness, although the card also offers
+  it uncompressed.
+- A menu at 60 fps made the automatic display delay too short, so frames were late when the game went on.
+
 ## 1.1.0 (2026-12-27)
 
 ### New

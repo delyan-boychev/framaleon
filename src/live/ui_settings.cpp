@@ -44,7 +44,8 @@ constexpr Help kSync{"How frames are timed to your screen. VRR needs a G-Sync or
 constexpr Help kScale{"The size of this window and the overlay.", nullptr, nullptr};
 constexpr Help kMode{"The size and rate your card sends. Match your console's output.", "None", "Automatic"};
 constexpr Help kMatrix{"Change it if reds and greens look slightly wrong.", "None", "Auto"};
-constexpr Help kRange{"Change it if black looks grey, or dark areas lose their detail.", "None", "Auto"};
+constexpr Help kRange{"Change it if black looks grey, or dark areas lose their detail. If this window is too dark as well, "
+                      "it is the TV's HDMI black level.", "None", "Auto"};
 constexpr Help kRepeats{"How the app spots repeated frames. Change it only if motion stutters.", "None", "Auto"};
 constexpr Help kSoundInput{"Where the game's sound comes from.", "None", "Automatic"};
 constexpr Help kOffset{"Move it right if you hear things before you see them, left if after.", "None", "0 ms"};
@@ -331,17 +332,18 @@ void Ui::drawPictureTab(Engine& engine, UiActions& actions) {
             if (settings.upscale == kUpscales[i].value) selected = i;
         }
         const int clicked = radios(int(std::size(kUpscales)), selected,
-                                   [](int i) { return std::string(kUpscales[i].label); }, kAll);
+                                   [](int i) { return std::string(kUpscales[i].label); },
+                                   [&](int) { return live_.enlarged; });
         if (clicked >= 0) {
             settings.upscale = kUpscales[clicked].value;
             changed = true;
         }
-        if (!live_.upscaleFits) {
+        if (!live_.enlarged) {
+            note(kGrey, "Not needed: the window is no larger than the picture.");
+        } else if (!live_.upscaleFits) {
             note(kAmber, "Not enough video memory for this screen, so it is left out.");
         } else if (settings.upscale == "none") {
             note(kGrey, "The screen enlarges the picture, which looks softer.");
-        } else if (live_.outWidth <= live_.width) {
-            note(kGrey, "Nothing to do: the window is no larger than the picture.");
         }
     }
     {
@@ -359,8 +361,10 @@ void Ui::drawPictureTab(Engine& engine, UiActions& actions) {
     }
     {
         const Setting setting(kCompare);
+        ImGui::BeginDisabled(live_.outWidth <= live_.width && live_.applied.sharpen <= 0);   // it would look the same
         ImGui::Button("Hold to compare");
         compare_ = ImGui::IsItemActive();
+        ImGui::EndDisabled();
     }
     if (test_.openAll) ImGui::SetNextItemOpen(true);
     if (ImGui::CollapsingHeader("Advanced")) {
@@ -453,6 +457,10 @@ void Ui::drawDisplayTab(Engine* engine, bool fullscreen, UiActions& actions) {
     ImGui::SeparatorText("Screen");
     note(advice.smooth ? kGreen : kAmber, advice.summary);
     if (!advice.advice.empty()) note(kAmber, advice.advice);
+    if (pacing_.sync == Sync::Refresh && engine_.measuredFps > 0) {
+        const std::string slip = adviseSlip(present_.fittedHz, engine_.measuredFps, present_.refreshHz, offeredHz_);
+        if (!slip.empty()) note(kGrey, slip);
+    }
     if (test_.openAll) ImGui::SetNextItemOpen(true);
     if (!ImGui::CollapsingHeader("Advanced")) return;
     const Setting setting(kSync);

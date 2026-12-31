@@ -131,6 +131,28 @@ Sync chooseSync(SyncMode mode, const RefreshFit& fit, VrrState vrr) {
     }
 }
 
+double slipSeconds(double refreshHz, double outputFps) {
+    constexpr double kVisibleMs = 10, kRareSec = 60;
+    const RefreshFit fit = fitRefresh(refreshHz, outputFps);
+    if (!fit.even || 1e3 / refreshHz < kVisibleMs) return 0;
+    const double perSecond = std::abs(refreshHz - fit.whole * outputFps);
+    return perSecond * kRareSec > 1 ? 1 / perSecond : 0;
+}
+
+std::string adviseSlip(double refreshHz, double outputFps, double setHz, const std::vector<double>& offeredHz) {
+    const double seconds = slipSeconds(refreshHz, outputFps);
+    if (!(seconds > 0)) return {};
+    double best = 0;
+    for (const double hz : offeredHz) {
+        const bool better = fitRefresh(hz, outputFps).even && slipSeconds(hz, outputFps) == 0 && std::abs(hz - setHz) > 0.01;
+        if (better && (best == 0 || std::abs(hz - setHz) < std::abs(best - setHz))) best = hz;
+    }
+    if (best == 0) return {};
+    return format("The console sends %.2f frames a second, so ", outputFps) +
+           (refreshHz > outputFps ? "one is shown twice" : "one is left out") +
+           format(" every %.0f seconds. For smoother motion, set the screen to %.2f Hz in your system's settings.", seconds, best);
+}
+
 double evenRefreshBelow(double refreshHz, double outputFps) {
     if (!(refreshHz > 0) || !(outputFps > 0)) return 0;
     const double n = std::floor(refreshHz / outputFps * 1.01);
@@ -218,24 +240,55 @@ bool AutoDetail::add(double needMs, double allowedMs) {
 
 void AutoDelay::restart() { *this = AutoDelay(); }
 
-double AutoDelay::add(double needMs, double delayMs) {
+// After an increase. If going down did not last, it waits longer the next time.
+void AutoDelay::waitLonger() { wait_ = sinceDown_ < 2 * kCalm ? std::min(2 * wait_, kMaxCalm) : kCalm; }
+
+double AutoDelay::add(double needMs, double delayMs, bool generated) {
     needs_.push_back(needMs);
+    made_ += generated;
+    if (before_ > delayMs && made_ * 10 > kWindow) {
+        // The game goes on: at once back to its delay, which is still to be measured if the menu came first.
+        needs_.clear();
+        settled_ = measured_;
+        made_ = 0;
+        calm_ = 0;
+        waitLonger();
+        return std::exchange(before_, 0);
+    }
     if (needs_.size() < kWindow) return delayMs;
     std::sort(needs_.begin(), needs_.end());
     const double enough = std::clamp(std::ceil(needs_[kWindow * 98 / 100] + kSpareMs), kMinMs, kMaxMs);
     const bool late = needs_[kWindow * 95 / 100] > delayMs;
     needs_.clear();
+    // Frames shown as they come need little, which says nothing about the ones still to be made.
+    const bool plain = std::exchange(made_, 0) * 50 < kWindow;
     if (!settled_) {
+        if (plain && ++calm_ < kCalm) return delayMs;
+        calm_ = 0;
         settled_ = true;
+        measured_ = !plain;
+        if (plain) before_ = delayMs;
         return enough < delayMs && enough > delayMs - 2 ? delayMs : enough;   // not worth a jump
     }
-    // One late window can be a hiccup.
-    if (!late || !std::exchange(wasLate_, late)) {
-        wasLate_ = late;
-        return delayMs;
+    sinceDown_ = std::min(sinceDown_ + 1, kMaxCalm);
+    if (late) {
+        calm_ = 0;
+        // One late window can be a hiccup.
+        if (!std::exchange(wasLate_, true)) return delayMs;
+        wasLate_ = false;
+        waitLonger();
+        return std::max(delayMs, enough);
     }
     wasLate_ = false;
-    return std::max(delayMs, enough);
+    if (enough > delayMs - kWorthMs) {
+        calm_ = 0;
+        return delayMs;
+    }
+    calmMs_ = calm_ ? std::max(calmMs_, enough) : enough;
+    if (++calm_ < wait_) return delayMs;
+    calm_ = sinceDown_ = 0;
+    if (plain) before_ = delayMs;
+    return calmMs_;
 }
 
 void EarlyGuard::add(bool late, double now) {

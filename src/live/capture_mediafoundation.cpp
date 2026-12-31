@@ -306,6 +306,7 @@ struct Card {
             const auto mode = modeOf(type.Get());
             if (mode && std::find(modes.begin(), modes.end(), *mode) == modes.end()) modes.push_back(*mode);
         }
+        dropDecoded(modes);
         return modes;
     }
 

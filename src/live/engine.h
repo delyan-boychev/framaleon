@@ -108,12 +108,14 @@ struct EngineSnapshot {
     uint32_t width = 0, height = 0;
     double gridFps = 0;
     double outputFps = 0;            // the output grid
+    double measuredFps = 0;          // the same by the card's clock, which says 59.94 for 60. 0 before it has settled
     int outputMultiple = 1;          // LiveSettings::outputMultiple in use
     int generatedPerInterval = 0;    // frames generated in such an interval at this output rate
     // GPU cost of one generated frame and of the rest of an interval, measured during warm-up. 0 before.
     double frameMs = 0, fixedMs = 0;
     double outputMs = 0;             // upscaling and sharpening per frame (part of frameMs)
     uint32_t outWidth = 0, outHeight = 0;   // size of the finished frames
+    bool enlarged = false;           // the window is larger than the picture, whatever enlarges it
     bool upscaleFits = true;         // false: left out, there is not enough video memory
     std::array<RateOption, 3> rateAt{};   // by LiveSettings::outputMultiple
     int64_t intervalsAtRate = 0;     // intervals rendered since the output rate last changed

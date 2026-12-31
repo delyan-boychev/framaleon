@@ -42,13 +42,13 @@ public:
     void skipTo(int64_t frame);
     // Reads the next frames. `wanted` is the frame that belongs at the start of `out`. What is not there is silent.
     void read(float* out, size_t frames, double wanted, double now);
-    // The next read starts exactly at the frame it wants.
+    // The wanted frame has moved. Catches up by playing slightly faster or slower for a few seconds, or jumps if it is far.
     void realign() { realign_ = true; }
     void clear();
 
     int64_t written() const { return written_; }
     int64_t position() const { return position_; }        // the next frame to read
-    double ratio() const { return loop_.ratio(); }   // how fast to play what read() gives
+    double ratio() const { return gliding_ ? glide_ : loop_.ratio(); }   // how fast to play what read() gives
     double errorMs() const { return errorMs_; }           // how far behind the wanted frame the last read was
     int64_t jumps() const { return jumps_; }
 
@@ -65,6 +65,8 @@ private:
     int errorCount_ = 0;
     bool settled_ = false;   // the first second after a jump has passed
     bool realign_ = false;
+    bool gliding_ = false;
+    double glide_ = 1;       // how fast to play until the wanted frame is reached
     float gain_ = 0;   // fades in after a jump
     int64_t before_ = 0;   // meanwhile the sound from before the jump goes on here and fades out
     float beforeGain_ = 0;

@@ -912,7 +912,9 @@ void Engine::renderInterval(int64_t anchor, int64_t next, const OutputPlan& plan
             // Frames left out were not in time either.
             const double delayNeeded = std::max(needMs, leftOutNeedMs_) + options_.latchMs;
             if (intervalsAtRate_ <= kAutoDelaySkip) autoDelay_.restart();
-            else if (settings_.autoDelay && !paused_) setDelay(autoDelay_.add(delayNeeded, settings_.lookaheadMs));
+            else if (settings_.autoDelay && !paused_) {
+                setDelay(autoDelay_.add(delayNeeded, settings_.lookaheadMs, generated || leftOutNeedMs_ > 0));
+            }
             if (intervalsAtRate_ <= kAutoDelaySkip) autoDetail_.restart();
             else if (settings_.autoFlow && paced_ && !paused_ &&
                      autoDetail_.add(delayNeeded, longestDelay(settings_))) {
@@ -1214,6 +1216,7 @@ EngineSnapshot Engine::snapshot() {
     const bool doubled = capture_ && fps_ > 90;   // the card's own rate is the 120 fps grid
     snap.outputMultiple = doubled ? 2 : multiple_;
     snap.outputFps = fps_ * multiple_;
+    if (capture_ && clock_ && clock_->fit().spanSec() > 10) snap.measuredFps = multiple_ / clock_->fit().period();
     const int gap = gaps_.empty() ? 2 : std::max(1, int(std::lround(median(gaps_))));
     for (int m = 1; m <= 2; ++m) {
         RateOption& option = snap.rateAt[size_t(m)];
@@ -1230,6 +1233,7 @@ EngineSnapshot Engine::snapshot() {
     snap.fixedMs = fixedMs_;
     snap.outputMs = outputMs_;
     snap.outWidth = outWidth_;
+    snap.enlarged = upscaledSize(options_.width, options_.height, windowWidth_, windowHeight_).width > options_.width;
     snap.outHeight = outHeight_;
     snap.upscaleFits = upscaleFits_;
     snap.fpsIn = perSecond(realTimes_, now);

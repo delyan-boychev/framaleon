@@ -348,15 +348,35 @@ AppOptions parseOptions(int argc, char** argv) {
     return options;
 }
 
+double refreshOf(const SDL_DisplayMode& mode) {
+    if (mode.refresh_rate_numerator > 0 && mode.refresh_rate_denominator > 0) {
+        return double(mode.refresh_rate_numerator) / double(mode.refresh_rate_denominator);
+    }
+    return double(mode.refresh_rate);
+}
+
+// The rates that the window's screen has at its size.
+std::vector<double> offeredRefreshes(SDL_Window* window) {
+    std::vector<double> rates;
+    const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+    const SDL_DisplayMode* now = display ? SDL_GetDesktopDisplayMode(display) : nullptr;
+    int count = 0;
+    SDL_DisplayMode** modes = now ? SDL_GetFullscreenDisplayModes(display, &count) : nullptr;
+    for (int i = 0; i < count; ++i) {
+        const SDL_DisplayMode& mode = *modes[i];
+        if (mode.w == now->w && mode.h == now->h && mode.pixel_density == now->pixel_density) rates.push_back(refreshOf(mode));
+    }
+    SDL_free(modes);
+    return rates;
+}
+
 // Exact when SDL knows the fraction.
 double displayRefresh(SDL_Window* window) {
     const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
     const SDL_DisplayMode* mode = display ? SDL_GetCurrentDisplayMode(display) : nullptr;
     if (!mode) return 60;
-    if (mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0) {
-        return double(mode->refresh_rate_numerator) / double(mode->refresh_rate_denominator);
-    }
-    return mode->refresh_rate > 0 ? double(mode->refresh_rate) : 60.0;
+    const double hz = refreshOf(*mode);
+    return hz > 0 ? hz : 60;
 }
 
 // A moving test pattern: a missed or doubled frame shows as a jump. The green cell counts vblanks, the red one
@@ -1148,6 +1168,7 @@ int runWindowed(const AppOptions& options) {
             ui.showMessage(text);
         }
         ui.setOutputFallback(!options.given.count("--output-fps"));
+        if (!render) ui.setOfferedHz(offeredRefreshes(window));
         ui.setUp();
         if (options.openSettings) ui.openSettings();
         ui.test().tab = options.settingsTab;
@@ -1367,6 +1388,7 @@ int runWindowed(const AppOptions& options) {
                 case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
                 case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
                     presenter.setRefresh(displayRefresh(window));
+                    ui.setOfferedHz(offeredRefreshes(window));
                     presenter.invalidate();
                     did("moved to another screen");
                     break;

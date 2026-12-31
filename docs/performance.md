@@ -20,6 +20,13 @@ Each row is a run of about 600 game frames.
 4K with sharpening takes nearly all that this card has. With Lanczos it is on time once the automatic display delay has gone
 up to about 53 ms. With NIS some frames stay late. At Medium motion detail it is easier (26.4 ms with Lanczos, no late frames).
 
+We also played on an Xbox Series S through a capture card, in 1080p on a 59.94 or 60 Hz screen:
+
+| System | Motion detail | Longest session | Missed refreshes | Late frames | GPU time |
+|---|---|---|---|---|---|
+| Linux (Debian 13) | Medium | about 12 minutes | under 0.1 % | about 0.4 % | about 17 ms |
+| Windows 11 in a virtual machine | High | about 11 minutes | under 0.1 % | under 0.1 % | about 20 ms |
+
 A MacBook Air M4 in fullscreen needs about 20 ms for the same work, the game in 1080p at High. After a few minutes of play it
 is hot and needs about 29 ms, which is too much to stay on time.
 

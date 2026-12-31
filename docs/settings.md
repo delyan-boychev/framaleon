@@ -20,9 +20,9 @@ Motion detail is the size at which movement is measured, not the size of the pic
 things better and cost more GPU time. Auto starts at High and goes one level lower when frames keep coming late. The picture
 stops for a moment then. It goes up again only at the next start.
 
-A higher HUD strength protects more of the HUD, but can also hold bits of the game that should move. Upscaling only works
-when the window is larger than the picture. Lanczos is the most faithful, NIS and MetalFX look sharper. With Off, the
-screen enlarges it, which is softer.
+A higher HUD strength protects more of the HUD, but can also hold bits of the game that should move. Upscaling is greyed
+out until the window is larger than the picture. Lanczos is the most faithful, NIS and MetalFX look sharper. With Off,
+the screen enlarges it, which is softer.
 
 RIFE precision is how exactly part of RIFE's numbers are stored. 16 bit is faster and the picture looks the same. Auto takes it
 on graphics cards that calculate in 16 bits, and 32 bit on older ones such as the GTX 1050 Ti. There 16 bit still saves about
@@ -45,10 +45,16 @@ not been tested yet.
 The display delay is how far the picture is behind the capture card. A frame between two others can only be made once the
 second has arrived, so some delay is unavoidable. Less delay leaves the GPU less time. Auto measures for a few seconds
 and takes the shortest delay your computer can keep, between 30 and 75 ms. It goes up later only if frames keep coming
-late.
+late, and down again once the game has run smoothly for half a minute.
 
 When the GPU falls behind for a moment, Framaleon leaves out single generated frames that would be late anyway. The
 picture then holds for one frame now and then instead of standing still.
+
+Our Xbox Series S sends 59.94 frames a second instead of 60. A 60 Hz screen then shows one frame twice about every 17 seconds. If
+your screen also offers 59.94 Hz, the Display tab says so. You change it in your system's settings, not in Framaleon.
+
+If everything is too dark on a TV, Framaleon's own window too, the graphics card and the TV disagree about the black level. Set
+the TV's HDMI black level to the other choice, or the graphics card's output to limited range.
 
 **Overlay** sets what the statistics show and where.
 
