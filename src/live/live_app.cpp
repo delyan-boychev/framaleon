@@ -58,6 +58,7 @@ struct AppOptions {
     PresenterOptions presenter;
     ContextOptions::PresentQueue presentQueue = ContextOptions::PresentQueue::Separate;
     bool overlay = true;
+    std::string picture;             // --process-size by name: a PictureChoice's value
     std::string config;              // the settings file; "" the default under SDL_GetPrefPath, "none" no file
     std::set<std::string> given;     // the options on the command line (they win over the settings file)
     bool headless = false;           // --dump without a window
@@ -98,12 +99,15 @@ struct AppOptions {
         "  --upscale lanczos|nis|none           upscaling to the window's size; none leaves it to the display. macOS also\n"
         "                                       has metalfx (default lanczos)\n"
         "  --sharpen S                          sharpening after upscaling, 0..1 (default 0)\n"
-        "  --process-size WxH                   the size frames are generated at (default 1920x1080)\n"
+        "  --process-size SIZE                  the size frames are generated at: auto, 720p, 1080p, 1440p or 4k, as with\n"
+        "                                       Picture size in the settings, or exactly WxH (default 1080p)\n"
         "  --gpu NAME|UUID                      the graphics card to use; a part of the name is enough (default: the one\n"
         "                                       in the settings, else a separate card before a built-in one)\n"
         " delay:\n"
         "  --display-delay auto|MS              how far behind the source frames are shown (default auto: the least this\n"
         "                                       computer can keep, 30 to 75)\n"
+        "  --soft-landing, --no-soft-landing    slow down for a moment when the game drops a frame, which allows a shorter\n"
+        "                                       delay (default on)\n"
         " display:\n"
         "  --fullscreen borderless|exclusive    (default: a window; F11 toggles borderless)\n"
         "  --window WxH                         window size (default 1280x720)\n"
@@ -233,7 +237,7 @@ AppOptions parseOptions(int argc, char** argv) {
         } else if (arg == "--no-overlay") options.overlay = false;
         else if (arg == "--motion-detail") {
             engine.flowSize = value();
-            engine.autoFlow = kHasAutoDetail && engine.flowSize == "auto";
+            engine.autoFlow = engine.flowSize == "auto";
             if (engine.autoFlow) engine.flowSize = "high";
         }
         else if (arg == "--rife-bits") engine.rifeBits = value();
@@ -241,7 +245,9 @@ AppOptions parseOptions(int argc, char** argv) {
             const std::string_view method = value();
             if (method != "rife" && method != "repeat") usage("bad --method");
             engine.interpolate = method == "rife";
-        } else if (arg == "--no-hud") engine.hudNet = false;
+        } else if (arg == "--soft-landing") engine.softLanding = true;
+        else if (arg == "--no-soft-landing") engine.softLanding = false;
+        else if (arg == "--no-hud") engine.hudNet = false;
         else if (arg == "--hud") engine.hudNet = true;
         else if (arg == "--hud-strength") engine.hudLooseness = float(std::atof(value()));
         else if (arg == "--warp-sampler") engine.warpSampler = value();
@@ -254,7 +260,9 @@ AppOptions parseOptions(int argc, char** argv) {
         else if (arg == "--sharpen") engine.sharpen = float(std::atof(value()));
         else if (arg == "--fps") engine.fps = value();
         else if (arg == "--process-size") {
-            if (!parseSize(value(), engine.width, engine.height)) usage("bad --process-size");
+            const std::string size = value();
+            options.picture = pictureOption(size);
+            if (options.picture.empty() && !parseSize(size.c_str(), engine.width, engine.height)) usage("bad --process-size");
         } else if (arg == "--start") engine.start = std::atof(value());
         else if (arg == "--threads") engine.threads = std::atoi(value());
         else if (arg == "--display-delay") {
@@ -379,6 +387,15 @@ double displayRefresh(SDL_Window* window) {
     if (!mode) return 60;
     const double hz = refreshOf(*mode);
     return hz > 0 ? hz : 60;
+}
+
+// The size of the window's screen in pixels.
+PictureSize screenSize(SDL_Window* window) {
+    const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+    const SDL_DisplayMode* mode = display ? SDL_GetCurrentDisplayMode(display) : nullptr;
+    if (!mode) return {};
+    const auto pixels = [&](int points) { return uint32_t(std::lround(float(points) * mode->pixel_density)); };
+    return {pixels(mode->w), pixels(mode->h)};
 }
 
 // A moving test pattern: a missed or doubled frame shows as a jump. The green cell counts vblanks, the red one
@@ -843,6 +860,9 @@ std::string reportUrl() {
     return FRAMALEON_REPORT_URL;
 }
 
+// Where a downloaded version is kept: beside the settings.
+std::string updateFolder(const std::string& configPath) { return configPath + ".update"; }
+
 // Where the newest release's update.txt is. The environment variables are for tests with a server on this computer.
 std::unique_ptr<Updater> makeUpdater(const std::map<std::string, std::string>& config, const std::string& configPath) {
     const char* const given = std::getenv("FRAMALEON_UPDATE_URL");
@@ -850,8 +870,7 @@ std::unique_ptr<Updater> makeUpdater(const std::map<std::string, std::string>& c
     const char* const every = std::getenv("FRAMALEON_UPDATE_EVERY");
     const char* const key = std::getenv("FRAMALEON_UPDATE_KEY");
     const char* const downloads = SDL_GetUserFolder(SDL_FOLDER_DOWNLOADS);
-    // Beside the settings.
-    const std::string folder = !configPath.empty() && canInstall() ? configPath + ".update" : "";
+    const std::string folder = !configPath.empty() && canInstall() ? updateFolder(configPath) : "";
     return std::make_unique<Updater>(test ? given : FRAMALEON_UPDATE_URL, test && key ? key : kUpdateKey, FRAMALEON_VERSION,
                                      downloads ? downloads : "", folder, config,
                                      test && every ? std::chrono::milliseconds(std::atoi(every)) : std::chrono::hours(2));
@@ -998,11 +1017,30 @@ bool worthReporting(const std::string& problem) {
            !ends("not found") && !ends("unplugged");
 }
 
+std::string settingsPath(const AppOptions& options) {
+    if (options.config == "none") return {};
+    if (!options.config.empty()) return options.config;
+    char* const folder = SDL_GetPrefPath("framaleon", "live");
+    if (!folder) return {};
+    const std::string path = std::string(folder) + "live.cfg";
+    SDL_free(folder);
+    return path;
+}
+
 int runWindowed(const AppOptions& options) {
     const bool render = !options.presenter.renderTo.empty();
     SDL_SetAppMetadata("Framaleon", nullptr, "framaleon");
     if (!SDL_Init(render ? SDL_INIT_EVENTS : SDL_INIT_VIDEO)) {
         throw std::runtime_error(std::string("SDL_Init: ") + SDL_GetError());
+    }
+    const std::string configPath = settingsPath(options);
+    if (!configPath.empty() && installing(updateFolder(configPath))) {
+        // Starting now would delete the downloaded version, and this one is about to be replaced.
+        const char* const text = "The new version is still being installed. Please open Framaleon again in a few seconds.";
+        std::fprintf(stderr, "%s\n", text);
+        if (!render) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Framaleon is being updated", text, nullptr);
+        SDL_Quit();
+        return 0;
     }
     SDL_Window* window = nullptr;
     if (!render) {
@@ -1050,14 +1088,6 @@ int runWindowed(const AppOptions& options) {
     if (window) SDL_SyncWindow(window);
 
     // The command line wins over the settings file.
-    std::string configPath = options.config;
-    if (configPath.empty()) {
-        if (char* folder = SDL_GetPrefPath("framaleon", "live")) {
-            configPath = std::string(folder) + "live.cfg";
-            SDL_free(folder);
-        }
-    }
-    if (configPath == "none") configPath.clear();
     std::map<std::string, std::string> config = configPath.empty() ? std::map<std::string, std::string>{}
                                                                     : loadConfig(configPath);
     UiConfig uiConfig;
@@ -1114,11 +1144,13 @@ int runWindowed(const AppOptions& options) {
         if (!options.syncMode.empty()) parseSyncMode(options.syncMode, uiConfig.sync);
         if (options.uiScale > 0) uiConfig.scale = options.uiScale;
         if (!options.overlay) uiConfig.level = 0;
+        if (!options.picture.empty()) uiConfig.picture = options.picture;
         EngineOptions engineOptions = options.engine;
-        LiveSettings defaults;   // the command line's (or the built-in) choices: "Reset to defaults"
+        LiveSettings defaults;   // the command line's (or the built-in) choices: "Reset all settings"
         defaults.rife = engineOptions.interpolate;
         defaults.hud = engineOptions.hudNet;
         defaults.hudLooseness = engineOptions.hudLooseness;
+        defaults.softLanding = engineOptions.softLanding;
         defaults.flow = engineOptions.flowSize;
         defaults.autoFlow = engineOptions.autoFlow;
         defaults.rifeBits = engineOptions.rifeBits;
@@ -1135,6 +1167,7 @@ int runWindowed(const AppOptions& options) {
             if (!given("--method")) engineOptions.interpolate = saved.rife;
             if (!given("--hud") && !given("--no-hud")) engineOptions.hudNet = saved.hud;
             if (!given("--hud-strength")) engineOptions.hudLooseness = saved.hudLooseness;
+            if (!given("--soft-landing") && !given("--no-soft-landing")) engineOptions.softLanding = saved.softLanding;
             if (!given("--motion-detail")) {
                 engineOptions.flowSize = saved.flow;
                 engineOptions.autoFlow = saved.autoFlow;
@@ -1176,6 +1209,19 @@ int runWindowed(const AppOptions& options) {
         }
         ui.setOutputFallback(!options.given.count("--output-fps"));
         if (!render) ui.setOfferedHz(offeredRefreshes(window));
+        const bool pictureGiven = options.given.count("--process-size") > 0 && options.picture.empty();
+        PictureSize screen{options.presenter.renderWidth, options.presenter.renderHeight};
+        if (!render) screen = screenSize(window);
+        ui.setScreen(screen);
+        ui.setPictureGiven(pictureGiven);
+        if (!pictureGiven) {
+            // What the card can send is not known yet. The size of the last run is most likely right again.
+            const auto last = config.find("picture.last");
+            const PictureSize source = pictureChoice(last == config.end() ? "" : last->second).size;
+            const PictureSize size = usedPictureSize(pictureChoice(uiConfig.picture), source, screen);
+            engineOptions.width = size.width;
+            engineOptions.height = size.height;
+        }
         ui.setUp();
         if (options.openSettings) ui.openSettings();
         ui.test().tab = options.settingsTab;
@@ -1297,26 +1343,53 @@ int runWindowed(const AppOptions& options) {
                 return true;
             });
         };
-        double reportsChecked = started;
+        double reportsChecked = started, updateRead = 0;
         std::string updateSeen;   // the version already mentioned
         std::string soundProblem;   // the last one shown
-        if (!options.pattern) {
+        const auto startEngine = [&] {
             engineOptions.stats = &stats;
             engineOptions.outputWidth = presenter.width();
             engineOptions.outputHeight = presenter.height();
+            engineOptions.capture = ui.input().capture;
             engine = std::make_unique<Engine>(context, engineOptions, /*paced=*/true, &deviceLock);
             engine->start();
             // Off screen, sound is only of use to its log. A fake card has none.
             if (!render || !options.soundLog.empty()) {
                 if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-                    sound = std::make_unique<Sound>(*engine, inputConfig.sound,
+                    sound = std::make_unique<Sound>(*engine, ui.input().sound,
                                                     options.engine.fakeCapture.empty() ? options.engine.input : "",
                                                     options.engine.start, options.soundLog);
                 } else {
                     std::fprintf(stderr, "Framaleon live: no sound: %s\n", SDL_GetError());
                 }
             }
-        }
+        };
+        const auto stopEngine = [&] {
+            sound.reset();
+            engine->stop();
+            std::lock_guard lock(deviceLock);
+            vkDeviceWaitIdle(context.device());
+        };
+        // Starts again with another picture size when the setting, the source or the screen asks for one.
+        const auto followPictureSize = [&] {
+            if (!engine || pictureGiven || engine->failed()) return;
+            const EngineSnapshot now = engine->snapshot();
+            if (!now.largest.known()) return;
+            const PictureSize wanted = usedPictureSize(pictureChoice(ui.config().picture), now.largest, screen);
+            if (wanted == PictureSize{now.width, now.height}) return;
+            std::fprintf(stderr, "Framaleon live: picture size %ux%u\n", wanted.width, wanted.height);
+            Engine::useSettings(engine->settings(), engineOptions);
+            engineOptions.width = wanted.width;
+            engineOptions.height = wanted.height;
+            stopEngine();
+            engine.reset();
+            startEngine();
+            for (const PictureChoice& choice : kPictureChoices) {
+                if (choice.size == wanted) config["picture.last"] = choice.value;
+            }
+            if (!configPath.empty()) saveConfig(configPath, config);
+        };
+        if (!options.pattern) startEngine();
         // A busy CPU should not make the presenter miss a vblank.
         if (!SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH)) {
             std::fprintf(stderr, "Framaleon live: presenter thread priority unchanged (%s)\n", SDL_GetError());
@@ -1396,6 +1469,8 @@ int runWindowed(const AppOptions& options) {
                 case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
                     presenter.setRefresh(displayRefresh(window));
                     ui.setOfferedHz(offeredRefreshes(window));
+                    screen = screenSize(window);
+                    ui.setScreen(screen);
                     presenter.invalidate();
                     did("moved to another screen");
                     break;
@@ -1420,10 +1495,13 @@ int runWindowed(const AppOptions& options) {
                 else toggleHud(*engine);
             }
             if (engine && engine->finished()) running = false;
+            if (const double now = hostSeconds(); now - updateRead >= 0.1 && !layout) {   // the layout check shows examples
+                updateRead = now;
+                ui.setUpdate(updater->status());
+            }
             if (const double now = hostSeconds(); engine && now - reportsChecked >= 1) {
                 reportsChecked = now;
                 const UpdateStatus update = updater->status();
-                if (!layout) ui.setUpdate(update);   // it shows examples
                 if (const std::string version = updater->justInstalled(); !version.empty()) {
                     ui.showMessage("Framaleon is now " + version + ".");
                     saveSettings();   // forgets the installation
@@ -1454,6 +1532,7 @@ int runWindowed(const AppOptions& options) {
                     reporter.sendUsual(report());
                 }
                 if (reporter.takeChanged()) saveSettings();
+                followPictureSize();
             }
             if (!running) break;
             if (window && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) {
@@ -1584,6 +1663,10 @@ int runWindowed(const AppOptions& options) {
             engine->printSummary();
             engine->stop();
             failure = engine->failure();
+            if (!failure.empty() && !pictureGiven && engineOptions.height > 1080 && !configPath.empty()) {
+                config["picture.size"] = config["picture.last"] = "1080";   // the larger size may be the reason
+                saveConfig(configPath, config);
+            }
             if (layout && layout->violations() > 0) {
                 std::fprintf(stderr, "Framaleon live: layout check: %lld violations\n", (long long)layout->violations());
                 status = 2;

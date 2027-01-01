@@ -418,9 +418,9 @@ bool VkContext::createDevice(const ContextOptions& /*options*/, std::string& err
         subgroupSizeControl_ = sizeControl.subgroupSizeControl;
         computeFullSubgroups_ = sizeControl.computeFullSubgroups;
     }
-    // CUDA imports memory and semaphores as file descriptors.
+    // CUDA imports memory and semaphores.
     externalMemory_ = true;
-    for (const char* name : {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME}) {
+    for (const char* name : {kSharedMemoryExtension, kSharedSemaphoreExtension}) {
         if (listed(available, name)) extensions.push_back(name);
         else externalMemory_ = false;
     }

@@ -315,6 +315,7 @@ FramePipeline::Result FramePipeline::render(const Frame& left, const Frame& righ
     if (generated < 0 || generated > kMaxGenerated || (generated && !interpolator_)) {
         throw std::logic_error("FramePipeline::render: unsupported number of generated frames");
     }
+    again_ = false;
     const bool anchors = options_.processesAnchors();
     const bool observeLeft = hudNet_ && (hudResetPending_ || hudObservedTick_ != tick);
     const bool toDisplay = !display.empty();
@@ -475,6 +476,33 @@ FramePipeline::Result FramePipeline::render(const Frame& left, const Frame& righ
     if (encoder_) submitDirect(output, generated ? 1 : gap, result);
     else submit(result, generated + (displayRight ? 1 : 0));
     readTimings(result, split, firstAlone);
+    again_ = generated == 1 && toDisplay && !encoder_;
+    againOverlay_ = result.hudApplied;
+    againEstimated_ = shareMotion_ ? 0.5f : float(lead_ + 1) / float(lead_ + 2);
+    return result;
+}
+
+FramePipeline::Result FramePipeline::renderAgain(float timestep, const ImageRes& display) {
+    if (!again_) throw std::logic_error("FramePipeline::renderAgain: no interval to render again");
+    Result result;
+    context_.beginFrame();
+    queryCount_ = kFirstStageQuery;
+    if (queries_) {
+        vkCmdResetQueryPool(context_.cmd(), queries_, 0, options_.profile ? kQueryCapacity : kFirstStageQuery);
+        vkCmdWriteTimestamp(context_.cmd(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries_, 0);
+    }
+    timed(Interpolate, [&] {
+        interpolator_->synthesize(*left_, *right_, *generated_[0], againOverlay_ ? &hudNet_->overlay() : nullptr,
+                                  againOverlay_ ? &hudNet_->weight() : nullptr, againEstimated_, timestep);
+        context_.computeBarrier();
+    });
+    exportFrame(*generated_[0], 1, nullptr, &display);
+    if (queries_) {
+        vkCmdWriteTimestamp(context_.cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries_, 2);
+        vkCmdWriteTimestamp(context_.cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries_, 1);
+    }
+    submit(result);
+    readTimings(result);
     return result;
 }
 

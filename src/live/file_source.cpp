@@ -101,6 +101,7 @@ FileSource::FileSource(const FileSourceOptions& options) : options_(options), st
         std::fprintf(stderr, "Framaleon live: %s is HDR; it is shown without the tone mapping framaleon.py run "
                              "applies\n", options.path.c_str());
     }
+    size_ = {uint32_t(parameters->width), uint32_t(parameters->height)};
     description_ = std::string(decoder->name) + " " + std::to_string(parameters->width) + "x" +
                    std::to_string(parameters->height);
 }

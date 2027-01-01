@@ -83,6 +83,10 @@ public:
     Result render(const Frame& left, const Frame& right, int64_t tick, int generated, int64_t gap = 1,
                   std::span<const ImageRes> display = {}, bool displayRight = false,
                   const std::function<void(int)>& generatedReady = {}, const std::function<void()>& beforeRife = {});
+    // One more frame of the interval rendered last, at `timestep` (0..1) of it, into `display`. It takes the motion that
+    // is already there, so it costs little. Only after an interval with one generated frame.
+    bool canRenderAgain() const { return again_; }
+    Result renderAgain(float timestep, const ImageRes& display);
     const uint8_t* pixels(int slot) const;
     // Resets the temporal passes at a scene cut.
     void cut();
@@ -147,6 +151,8 @@ private:
     double nsPerTimestamp_ = 0;
     bool shareMotion_ = false;
     int lead_ = 0;
+    bool again_ = false, againOverlay_ = false;
+    float againEstimated_ = 0.5f;   // where the last motion was estimated
     std::function<void(int)> submitted_;
     int64_t hudObservedTick_ = -1;
     bool hudResetPending_ = true;

@@ -12,13 +12,19 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
-#include <dlfcn.h>
 #include <exception>
 #include <mutex>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <vulkan/vulkan_win32.h>
+#else
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
 
 namespace framaleon {
 namespace {
@@ -27,19 +33,77 @@ void check(int result, const char* operation) {
     if (result != 0) throw std::runtime_error(std::string(operation) + " failed: " + std::to_string(result));
 }
 
+#ifdef _WIN32
+constexpr const char* kCudaLibrary = "nvcuda.dll";
+constexpr const char* kNvencLibrary = "nvEncodeAPI64.dll";
+void* openLibrary(const char* name) { return LoadLibraryExA(name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); }
+void closeLibrary(void* library) { FreeLibrary(static_cast<HMODULE>(library)); }
+void* findSymbol(void* library, const char* name) {
+    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(library), name));
+}
+
+// Vulkan and CUDA share memory and semaphores through handles.
+constexpr auto memoryHandle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+constexpr auto semaphoreHandle = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+constexpr auto cudaMemoryHandle = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32;
+constexpr auto cudaSemaphoreHandle = CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32;
+using GetMemoryHandle = PFN_vkGetMemoryWin32HandleKHR;
+using GetSemaphoreHandle = PFN_vkGetSemaphoreWin32HandleKHR;
+constexpr const char* kGetMemoryHandle = "vkGetMemoryWin32HandleKHR";
+constexpr const char* kGetSemaphoreHandle = "vkGetSemaphoreWin32HandleKHR";
+using MemoryHandleInfo = VkMemoryGetWin32HandleInfoKHR;
+using SemaphoreHandleInfo = VkSemaphoreGetWin32HandleInfoKHR;
+constexpr auto kMemoryHandleInfo = VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR;
+constexpr auto kSemaphoreHandleInfo = VK_STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR;
+
+template <typename Description>
+auto& sharedHandle(Description& description) { return description.handle.win32.handle; }
+
+// CUDA opens its own handle, so ours is closed either way.
+void afterImport(void* handle, bool) { CloseHandle(handle); }
+#else
+constexpr const char* kCudaLibrary = "libcuda.so.1";
+constexpr const char* kNvencLibrary = "libnvidia-encode.so.1";
+void* openLibrary(const char* name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL); }
+void closeLibrary(void* library) { dlclose(library); }
+void* findSymbol(void* library, const char* name) { return dlsym(library, name); }
+
+// Vulkan and CUDA share memory and semaphores through file descriptors.
+constexpr auto memoryHandle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+constexpr auto semaphoreHandle = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
+constexpr auto cudaMemoryHandle = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD;
+constexpr auto cudaSemaphoreHandle = CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD;
+using GetMemoryHandle = PFN_vkGetMemoryFdKHR;
+using GetSemaphoreHandle = PFN_vkGetSemaphoreFdKHR;
+constexpr const char* kGetMemoryHandle = "vkGetMemoryFdKHR";
+constexpr const char* kGetSemaphoreHandle = "vkGetSemaphoreFdKHR";
+using MemoryHandleInfo = VkMemoryGetFdInfoKHR;
+using SemaphoreHandleInfo = VkSemaphoreGetFdInfoKHR;
+constexpr auto kMemoryHandleInfo = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
+constexpr auto kSemaphoreHandleInfo = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
+
+template <typename Description>
+auto& sharedHandle(Description& description) { return description.handle.fd; }
+
+// A successful import takes the descriptor over.
+void afterImport(int descriptor, bool imported) {
+    if (!imported) close(descriptor);
+}
+#endif
+
 class SharedLibrary {
 public:
-    explicit SharedLibrary(const char* name) : library_(dlopen(name, RTLD_NOW | RTLD_LOCAL)) {
+    explicit SharedLibrary(const char* name) : library_(openLibrary(name)) {
         if (!library_) throw std::runtime_error(std::string("Could not load ") + name);
     }
 
-    ~SharedLibrary() { dlclose(library_); }
+    ~SharedLibrary() { closeLibrary(library_); }
     SharedLibrary(const SharedLibrary&) = delete;
     SharedLibrary& operator=(const SharedLibrary&) = delete;
 
     template <typename Function>
     Function* symbol(const char* name) const {
-        const auto address = reinterpret_cast<Function*>(dlsym(library_, name));
+        const auto address = reinterpret_cast<Function*>(findSymbol(library_, name));
         if (!address) throw std::runtime_error(std::string("Missing driver symbol ") + name);
         return address;
     }
@@ -49,7 +113,7 @@ private:
 };
 
 struct Cuda {
-    SharedLibrary lib{"libcuda.so.1"};
+    SharedLibrary lib{kCudaLibrary};
     tcuInit* init = lib.symbol<tcuInit>("cuInit");
     tcuDeviceGetCount* getCount = lib.symbol<tcuDeviceGetCount>("cuDeviceGetCount");
     tcuDeviceGet* getDevice = lib.symbol<tcuDeviceGet>("cuDeviceGet");
@@ -71,8 +135,6 @@ struct Cuda {
     tcuSignalExternalSemaphoresAsync* signal = lib.symbol<tcuSignalExternalSemaphoresAsync>("cuSignalExternalSemaphoresAsync");
 };
 
-constexpr auto memoryHandle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
-constexpr auto semaphoreHandle = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
 constexpr VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 constexpr size_t bufferCount = 8;
 
@@ -291,9 +353,9 @@ private:
     }
 
     void initialize() {
-        getMemoryFd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
-        getSemaphoreFd = reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(vkGetDeviceProcAddr(device, "vkGetSemaphoreFdKHR"));
-        if (!getMemoryFd || !getSemaphoreFd) throw std::runtime_error("Vulkan opaque FD sharing is unavailable");
+        getMemoryHandle = reinterpret_cast<GetMemoryHandle>(vkGetDeviceProcAddr(device, kGetMemoryHandle));
+        getSemaphoreHandle = reinterpret_cast<GetSemaphoreHandle>(vkGetDeviceProcAddr(device, kGetSemaphoreHandle));
+        if (!getMemoryHandle || !getSemaphoreHandle) throw std::runtime_error("Vulkan cannot share memory with CUDA");
 
         VkPhysicalDeviceExternalBufferInfo bufferInfo{};
         bufferInfo.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO;
@@ -303,7 +365,7 @@ private:
         bufferProperties.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES;
         vkGetPhysicalDeviceExternalBufferProperties(physical, &bufferInfo, &bufferProperties);
         if (!(bufferProperties.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) {
-            throw std::runtime_error("Vulkan NV12 buffers cannot be exported with an opaque FD");
+            throw std::runtime_error("Vulkan NV12 buffers cannot be shared with CUDA");
         }
         VkPhysicalDeviceExternalSemaphoreInfo semaphoreInfo{};
         semaphoreInfo.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO;
@@ -312,7 +374,7 @@ private:
         semaphoreProperties.sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES;
         vkGetPhysicalDeviceExternalSemaphoreProperties(physical, &semaphoreInfo, &semaphoreProperties);
         if (!(semaphoreProperties.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT)) {
-            throw std::runtime_error("Vulkan binary semaphores cannot be exported with an opaque FD");
+            throw std::runtime_error("Vulkan semaphores cannot be shared with CUDA");
         }
 
         cudaDevice = cudaDeviceFor(cuda, physical);
@@ -457,17 +519,17 @@ private:
         allocation.memoryTypeIndex = type;
         check(vkAllocateMemory(device, &allocation, nullptr, &slot.memory), "vkAllocateMemory");
         check(vkBindBufferMemory(device, slot.surface.buffer, slot.memory, 0), "vkBindBufferMemory");
-        VkMemoryGetFdInfoKHR fdInfo{};
-        fdInfo.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
-        fdInfo.memory = slot.memory;
-        fdInfo.handleType = memoryHandle;
+        MemoryHandleInfo handleInfo{};
+        handleInfo.sType = kMemoryHandleInfo;
+        handleInfo.memory = slot.memory;
+        handleInfo.handleType = memoryHandle;
         CUDA_EXTERNAL_MEMORY_HANDLE_DESC memory{};
-        memory.type = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD;
+        memory.type = cudaMemoryHandle;
         memory.size = requirements.size;
         memory.flags = 1; // CUDA_EXTERNAL_MEMORY_DEDICATED
-        check(getMemoryFd(device, &fdInfo, &memory.handle.fd), "vkGetMemoryFdKHR");
+        check(getMemoryHandle(device, &handleInfo, &sharedHandle(memory)), kGetMemoryHandle);
         const auto imported = cuda.importMemory(&slot.cudaMemory, &memory);
-        if (imported != 0) close(memory.handle.fd);
+        afterImport(sharedHandle(memory), imported == 0);
         check(imported, "cuImportExternalMemory");
         CUDA_EXTERNAL_MEMORY_BUFFER_DESC mapping{};
         mapping.size = size;
@@ -500,15 +562,15 @@ private:
         semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
         semaphore.pNext = &external;
         check(vkCreateSemaphore(device, &semaphore, nullptr, &vulkan), "vkCreateSemaphore");
-        VkSemaphoreGetFdInfoKHR fdInfo{};
-        fdInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
-        fdInfo.semaphore = vulkan;
-        fdInfo.handleType = semaphoreHandle;
+        SemaphoreHandleInfo handleInfo{};
+        handleInfo.sType = kSemaphoreHandleInfo;
+        handleInfo.semaphore = vulkan;
+        handleInfo.handleType = semaphoreHandle;
         CUDA_EXTERNAL_SEMAPHORE_HANDLE_DESC handle{};
-        handle.type = CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD;
-        check(getSemaphoreFd(device, &fdInfo, &handle.handle.fd), "vkGetSemaphoreFdKHR");
+        handle.type = cudaSemaphoreHandle;
+        check(getSemaphoreHandle(device, &handleInfo, &sharedHandle(handle)), kGetSemaphoreHandle);
         const auto result = cuda.importSemaphore(&imported, &handle);
-        if (result != 0) close(handle.handle.fd);
+        afterImport(sharedHandle(handle), result == 0);
         check(result, "cuImportExternalSemaphore");
     }
 
@@ -589,14 +651,14 @@ private:
     }
 
     Cuda cuda;
-    SharedLibrary nvenc{"libnvidia-encode.so.1"};
+    SharedLibrary nvenc{kNvencLibrary};
     CUdevice cudaDevice = -1;
     CUcontext context = nullptr;
     CUstream stream = nullptr;
     NV_ENCODE_API_FUNCTION_LIST api{};
     void* encoder = nullptr;
-    PFN_vkGetMemoryFdKHR getMemoryFd = nullptr;
-    PFN_vkGetSemaphoreFdKHR getSemaphoreFd = nullptr;
+    GetMemoryHandle getMemoryHandle = nullptr;
+    GetSemaphoreHandle getSemaphoreHandle = nullptr;
     std::array<Slot, bufferCount> slots{};
     struct Job { uint32_t index; int64_t copies; };
     std::deque<uint32_t> free;
@@ -626,7 +688,7 @@ DirectEncoder::DirectEncoder(VkDevice device, VkPhysicalDevice physical, uint32_
 
 std::vector<NvencCodec> DirectEncoder::probe(VkPhysicalDevice physical) {
     Cuda cuda;
-    SharedLibrary nvenc{"libnvidia-encode.so.1"};
+    SharedLibrary nvenc{kNvencLibrary};
     const CUdevice device = cudaDeviceFor(cuda, physical);
     CUcontext context = nullptr;
     check(cuda.retain(&context, device), "cuDevicePrimaryCtxRetain");

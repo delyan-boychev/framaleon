@@ -44,6 +44,7 @@ struct EngineOptions {
     bool interpolate = true;                 // --method rife
     bool hudNet = true;
     float hudLooseness = 0;
+    bool softLanding = true;                 // LiveSettings::softLanding
     std::string warpSampler = "sharp5";
     int maxGap = 2;
     float cutMean = 35;
@@ -63,13 +64,6 @@ struct EngineOptions {
     double latchMs = 5;  // time kept free before the vblank (--latch-ms)
     RunStats* stats = nullptr;               // or null
 };
-
-// Whether motion detail Auto can be chosen. Only a Mac without a fan has needed it so far.
-#ifdef __APPLE__
-inline constexpr bool kHasAutoDetail = true;
-#else
-inline constexpr bool kHasAutoDetail = false;
-#endif
 
 // Whether MetalFX upscaling can be chosen.
 #ifdef __APPLE__
@@ -91,6 +85,7 @@ struct LiveSettings {
     std::string upscale = "lanczos";
     float sharpen = 0;
     std::string repeats = "auto";    // auto (exact for a capture card), exact, compressed (RepeatRule)
+    bool softLanding = true;         // when the game misses a frame, slow down for a moment (Engine::softLand)
     int outputMultiple = 1;          // 1: output at the source grid (60 fps), 2: twice it (120 fps); applies at once
     bool operator==(const LiveSettings&) const = default;
 };
@@ -106,6 +101,7 @@ struct RateOption {
 struct EngineSnapshot {
     std::string source;              // the decoder and the file's size
     uint32_t width = 0, height = 0;
+    PictureSize largest;             // the largest picture that the card or the file gives
     double gridFps = 0;
     double outputFps = 0;            // the output grid
     double measuredFps = 0;          // the same by the card's clock, which says 59.94 for 60. 0 before it has settled
@@ -177,6 +173,7 @@ public:
     void setWindowSize(uint32_t width, uint32_t height);   // in pixels: the size to upscale to
     void setCompare(bool on) { compare_ = on; }   // leaves out upscaling and sharpening for a moment
     void setCapture(const CaptureSettings& settings);
+    static void useSettings(const LiveSettings& settings, EngineOptions& options);   // to start with them
     bool capturing() const { return capture_ != nullptr; }
     CaptureStatus captureStatus() const { return capture_ ? capture_->status() : CaptureStatus{}; }
 
@@ -231,6 +228,12 @@ private:
     void updateOutput(const Settings& wanted);
     void lowerDetail();              // one level down, for motion detail Auto. Needs mutex_
     static double longestDelay(const LiveSettings& settings);   // the longest display delay the settings allow
+    // The game's next frame is missing at `tick`. Shows one more frame before the last real one, at `anchor`, which moves
+    // back by a tick. Only one frame is then left to make when the next one comes, so the delay can be shorter.
+    void softLand(int64_t anchor, int64_t tick);
+    bool canSoftLand() const;        // needs mutex_
+    void closeKey();                 // openKey_ will not move any more
+    int64_t usualGap() const;        // ticks from one real frame to the next. Needs mutex_
     // Leaves out the first frames of an interval that would be late, and notes the delay they would have needed.
     OutputPlan catchUp(const OutputPlan& plan, int64_t anchor, int64_t usualGap, const LiveSettings& settings);
     std::pair<double, double> recentForOne() const;   // median GPU ms and needed delay of oneGpuMs_ and oneNeedMs_, or 0s
@@ -276,6 +279,7 @@ private:
     bool sourceDone_ = false;
     std::atomic<bool> stopping_{false};
     std::string sourceDescription_;
+    PictureSize fileSize_;
     std::vector<int64_t> lapTicks_;     // files: the first tick of each round
     int64_t queueSkipped_ = 0;          // captured frames dropped from the queue
 
@@ -347,6 +351,12 @@ private:
     double detectorMs_ = 0, decodeMs_ = 0;   // exponential means
     // Warm-up measurements, without the output stage. sharedMs_: a second frame with the first one's motion.
     double frameMs_ = 0, sharedMs_ = 0, fixedMs_ = 0;
+    // Soft landing
+    int64_t openKey_ = -1;       // the last real frame while it may still move: the screen takes it as late as it can
+    int64_t landedAt_ = -1;      // the anchor that moved last
+    double landNeedMs_ = 0;      // the display delay its extra frame needed, 0: none was due
+    std::deque<double> landMs_;  // how long the last extra frames took
+    int64_t landings_ = 0, landingsLate_ = 0;
     double outputMs_ = 0;                     // the output stage's cost per frame
     uint32_t outWidth_ = 0, outHeight_ = 0;
     bool upscaleFits_ = true;

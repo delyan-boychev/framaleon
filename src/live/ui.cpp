@@ -104,8 +104,8 @@ void cycleMotionDetail(Engine& engine) {
     for (size_t i = 0; i < kFlowPresets.size(); ++i) {
         if (settings.flow == kFlowPresets[i].name) index = i;
     }
-    // Auto comes after the last, where there is one.
-    const bool toAuto = kHasAutoDetail && !settings.autoFlow && index + 1 == kFlowPresets.size();
+    // Auto comes after the last.
+    const bool toAuto = !settings.autoFlow && index + 1 == kFlowPresets.size();
     settings.flow = toAuto ? "high" : kFlowPresets[settings.autoFlow ? 0 : (index + 1) % kFlowPresets.size()].name;
     settings.autoFlow = toAuto;
     engine.setSettings(settings);
@@ -168,6 +168,8 @@ void readUiConfig(const std::map<std::string, std::string>& values, UiConfig& co
     readValue(values, "overlay.opacity", config.opacity);
     readValue(values, "overlay.autohide", config.autoHideSec);
     readValue(values, "ui.scale", config.scale);
+    readValue(values, "picture.size", config.picture);
+    config.picture = pictureChoice(config.picture).value;
     readValue(values, "gpu.uuid", config.gpuUuid);
     readValue(values, "gpu.name", config.gpuName);
     std::string sync = syncModeName(config.sync);
@@ -188,6 +190,7 @@ void writeUiConfig(const UiConfig& config, std::map<std::string, std::string>& v
     values["overlay.autohide"] = format("%.1f", config.autoHideSec);
     values["ui.scale"] = format("%.2f", config.scale);
     values["display.sync"] = syncModeName(config.sync);
+    values["picture.size"] = config.picture;
     values["gpu.uuid"] = config.gpuUuid;
     values["gpu.name"] = config.gpuName;
 }
@@ -219,7 +222,8 @@ void readLiveSettings(const std::map<std::string, std::string>& values, LiveSett
         settings.autoDelay = settings.lookaheadMs == kUsualDelayMs;
     }
     readValue(values, "latency.auto", settings.autoDelay);
-    if (values.count("pipeline.flow")) settings.autoFlow = kHasAutoDetail && settings.flow == "auto";
+    readValue(values, "latency.soft_landing", settings.softLanding);
+    if (values.count("pipeline.flow")) settings.autoFlow = settings.flow == "auto";
     if (flowRows(settings.flow) <= 0) settings.flow = "high";   // Auto begins there too
     if (std::none_of(std::begin(kUpscales), std::end(kUpscales),
                      [&](const Choice& choice) { return settings.upscale == choice.value; })) {
@@ -236,6 +240,7 @@ void writeLiveSettings(const LiveSettings& settings, std::map<std::string, std::
     values["pipeline.flow"] = settings.autoFlow ? "auto" : settings.flow;
     values["pipeline.rife_bits"] = settings.rifeBits;
     values["input.repeats"] = settings.repeats;
+    values["latency.soft_landing"] = settings.softLanding ? "1" : "0";
     values["pipeline.upscale"] = settings.upscale;
     values["pipeline.sharpen"] = format("%.2f", settings.sharpen);
     values["latency.auto"] = settings.autoDelay ? "1" : "0";
