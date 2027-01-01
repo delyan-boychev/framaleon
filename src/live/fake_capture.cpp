@@ -34,6 +34,7 @@ public:
         CaptureMode mode{file.width, file.height, file.fpsNumerator, file.fpsDenominator, PixelFormat::Nv12};
         status_.device = "Test card";
         status_.mode = mode.name();
+        status_.largest = source_->size();
         gone_ = faults_["unplug"] > 0 ? faults_["unplug"] : 1e12;
     }
 

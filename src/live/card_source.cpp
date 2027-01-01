@@ -128,6 +128,7 @@ void CardSource::opened(const CaptureDevice& device) {
     status_.model = device.model.empty() ? device.name : device.model;
     status_.id = device.id;
     status_.mode = mode_.name();
+    status_.largest = largestPicture(device.modes, settings_.mode);
     if (failing_) return;   // the message stays until a frame comes
     if (status_.state != CaptureState::NoFrames) status_.state = CaptureState::Waiting;
     status_.problem.clear();

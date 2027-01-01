@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Framaleon VERSION 1.2.0 LANGUAGES C CXX)
+project(Framaleon VERSION 1.3.0 LANGUAGES C CXX)
 set(FRAMALEON_VERSION "${PROJECT_VERSION}")   # with "-dev" between releases
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)   # for scripts/lint.py
@@ -116,14 +116,10 @@ if(APPLE)
 endif()
 add_dependencies(framaleon_gpu framaleon-shaders)
 
-# CUDA and NVENC are loaded at run time. Not written for Windows yet: there FFmpeg gets the frames through a pipe.
-if(WIN32)
-    set(FRAMALEON_ENCODER src/encoder_config.cpp src/direct_encoder_none.cpp)
-else()
-    set(FRAMALEON_ENCODER src/encoder_config.cpp src/direct_encoder.cpp)
-endif()
+# CUDA and NVENC are loaded at run time.
 add_executable(framaleon-worker src/worker.cpp src/frame_change.cpp src/scene_cut.cpp src/frame_io.cpp
-                                src/frame_pipeline.cpp src/replay.cpp ${FRAMALEON_ENCODER})
+                                src/frame_pipeline.cpp src/replay.cpp src/encoder_config.cpp
+                                src/direct_encoder.cpp)
 target_compile_options(framaleon-worker PRIVATE ${FRAMALEON_WARNINGS})
 target_include_directories(framaleon-worker SYSTEM PRIVATE third_party/nv-codec-headers)
 target_link_libraries(framaleon-worker PRIVATE framaleon_gpu Threads::Threads ${CMAKE_DL_LIBS})
@@ -156,7 +152,7 @@ target_link_libraries(framaleon-doctor PRIVATE framaleon_gpu)
 # Clock model and display pacing, without any GPU code.
 add_library(framaleon_live STATIC src/live/clock_model.cpp src/live/pacing.cpp
                                   src/live/capture.cpp src/live/sound_buffer.cpp src/live/run_stats.cpp
-                                  src/live/run_watch.cpp src/live/card_source.cpp)
+                                  src/live/run_watch.cpp src/live/card_source.cpp src/live/picture_size.cpp)
 target_compile_features(framaleon_live PUBLIC cxx_std_20)
 target_compile_options(framaleon_live PRIVATE ${FRAMALEON_WARNINGS})
 target_include_directories(framaleon_live PUBLIC src)
@@ -236,7 +232,7 @@ if(FRAMALEON_LIVE)
                                       src/live/media_ptr.cpp src/live/fake_capture.cpp src/live/sound.cpp src/live/report.cpp
                                       src/live/update.cpp src/live/install.cpp src/live/signature.cpp src/live/ui.cpp src/live/ui_settings.cpp src/live/ui_update.cpp src/live/ui_probe.cpp
                                       src/frame_change.cpp src/scene_cut.cpp
-                                      src/frame_pipeline.cpp ${FRAMALEON_ENCODER} ${FRAMALEON_FONT_SOURCES}
+                                      src/frame_pipeline.cpp src/encoder_config.cpp src/direct_encoder.cpp ${FRAMALEON_FONT_SOURCES}
                                       src/live/app_icon.cpp "${FRAMALEON_ICON}")
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             set(FRAMALEON_CAPTURE src/live/capture_v4l2.cpp src/live/captured_picture.cpp)

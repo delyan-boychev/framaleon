@@ -276,7 +276,7 @@ It lists your graphics cards, marks the one Framaleon uses, and shows what each 
 
 | Problem | What to do |
 |---|---|
-| "GPU: too slow", or the picture stutters | Lower the motion detail, turn off sharpening, or raise the display delay. |
+| "GPU: too slow", or the picture stutters | Set the motion detail to Auto or lower, turn off sharpening, or raise the display delay. |
 | Motion stutters although the GPU has time to spare | Try Compressed under Input, Advanced, Repeated frames. |
 | No picture from the card | Check that no other program uses it and that the console does not send HDCP. |
 | Small stops at even intervals | The card may not keep the console's rhythm. Try another mode under Input, such as MJPEG. |

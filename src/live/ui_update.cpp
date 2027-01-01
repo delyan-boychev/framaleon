@@ -3,7 +3,9 @@
 #include "live/ui.h"
 #include "live/ui_widgets.h"
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <string>
@@ -47,6 +49,23 @@ constexpr const char* kRestart = "It only takes a few seconds.";
 #endif
 
 } // namespace
+
+void Ui::drawDownload() {
+    const double now = ImGui::GetTime(), loaded = update_.loaded * update_.megabytes;
+    std::deque<DownloadPoint>& points = downloadPoints_;
+    // Another download, or the settings were closed for a while.
+    if (!points.empty() && (loaded < points.back().megabytes || now - points.back().time > 1)) points.clear();
+    if (points.empty()) downloadShown_ = loaded;
+    points.push_back({now, loaded});
+    while (points.size() > 2 && now - points.front().time > 3) points.pop_front();
+    // The data arrives in lumps. The bar follows within about a quarter of a second.
+    downloadShown_ += (loaded - downloadShown_) * (1 - std::exp(-ImGui::GetIO().DeltaTime / 0.25));
+    std::string text = format("%.1f of %.1f MB", downloadShown_, update_.megabytes);
+    if (const double seconds = now - points.front().time; seconds >= 0.5) {
+        text += format("   %.1f MB/s", (loaded - points.front().megabytes) / seconds);
+    }
+    ImGui::ProgressBar(float(downloadShown_ / std::max(update_.megabytes, 1e-6)), ImVec2(-FLT_MIN, 0), text.c_str());
+}
 
 // In the overlay while playing. It is gone when the overlay is off.
 void Ui::drawUpdateBadge() {
@@ -108,8 +127,7 @@ void Ui::drawUpdate(UiActions& actions) {
         break;
     case Step::Loading:
         wrapped(kText, "Downloading " + name);
-        ImGui::ProgressBar(float(update_.loaded), ImVec2(-FLT_MIN, 0),
-                           format("%.0f of %.0f MB", update_.loaded * update_.megabytes, update_.megabytes).c_str());
+        drawDownload();
         wrapped(kGrey, "You can keep playing.");
         if (ImGui::Button("Cancel") && updater_) updater_->cancel();
         break;

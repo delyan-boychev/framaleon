@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import http.server
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -181,6 +182,19 @@ class UpdateTests(unittest.TestCase):
                                     more={"FRAMALEON_UPDATE_INSTALLER": "unused"})
             self.assertEqual(saved["updates.check"], "1")
 
+    @unittest.skipIf(sys.platform == "win32", "there the installer shows itself")
+    def test_it_does_not_start_during_an_installation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            settings, folder = Path(temp) / "live.cfg", Path(temp) / "live.cfg.update"
+            folder.mkdir()
+            (folder / FILE).write_bytes(b"the new version")
+            (folder / "installing").write_text(f"{os.getpid()}\n")
+            result = subprocess.run([str(LIVE), "--config", str(settings), "--render-to", "none", "--seconds", "20"],
+                                    capture_output=True, text=True, timeout=10, env=clean_env(LAVAPIPE.is_file()))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("still being installed", result.stderr)
+            self.assertTrue((folder / FILE).exists())
+
     def test_the_version_as_the_mac_script_reads_it(self):
         version = subprocess.run([str(LIVE), "--version"], capture_output=True, text=True, check=True).stdout
         self.assertRegex(version, r"^framaleon-live \d+\.\d+\.\d+\S* \(")
@@ -227,7 +241,7 @@ class MacInstallTests(unittest.TestCase):
         subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True, capture_output=True)
         return app
 
-    def update(self, runs=True, wanted="2.0.0", damaged=False, then="close"):
+    def update(self, runs=True, wanted="2.0.0", damaged=False, then="close", closes=1):
         """Returns the installed app's version, what is in its folder, and whether the new one was started."""
         with tempfile.TemporaryDirectory() as temp:
             here, source, image = Path(temp) / "Programs (мои)", Path(temp) / "source", Path(temp) / "new.dmg"
@@ -236,9 +250,9 @@ class MacInstallTests(unittest.TestCase):
             subprocess.run(["hdiutil", "create", "-quiet", "-srcfolder", str(source), "-volname", "Framaleon", str(image)], check=True)
             if damaged:
                 image.write_bytes(image.read_bytes()[:2000])
-            with subprocess.Popen(["sleep", "1"]) as closing:   # the app, which is about to close
+            with subprocess.Popen(["sleep", str(closes)]) as closing:   # the app, which is about to close
                 threading.Thread(target=closing.wait, daemon=True).start()
-                subprocess.run(["/bin/sh", str(SCRIPT), str(closing.pid), str(image), str(app), wanted, then], timeout=90, check=False)
+                subprocess.run(["/bin/sh", str(SCRIPT), str(closing.pid), str(image), str(app), wanted, then, "3"], timeout=90, check=False)
             version = subprocess.run([str(app / "Contents/MacOS/framaleon-live"), "--version"], capture_output=True, text=True, check=True)
             started = Path(temp) / "started-2.0.0"
             until = time.monotonic() + (10 if then == "start" else 0)
@@ -249,6 +263,9 @@ class MacInstallTests(unittest.TestCase):
     def test_the_new_app_takes_its_place(self):
         self.assertEqual(self.update(), ("2.0.0", ["Framaleon.app"], False))
         self.assertEqual(self.update(then="start"), ("2.0.0", ["Framaleon.app"], True))
+
+    def test_an_app_that_does_not_close(self):
+        self.assertEqual(self.update(then="start", closes=300), ("2.0.0", ["Framaleon.app"], True))
 
     def test_the_old_app_stays(self):
         for name, wrong in (("does not run", {"runs": False}), ("another version", {"wanted": "3.0.0"}), ("damaged", {"damaged": True})):

@@ -489,6 +489,59 @@ class SettingsTests(unittest.TestCase):
                          ("75", "0", "nis"))
         self.assertIn("output 640x360 (NIS", log)
 
+    def test_soft_landing_is_kept(self):
+        for given, options, kept in (("", (), "1"), ("0", (), "0"), ("0", ("--soft-landing",), "1"),
+                                     ("1", ("--no-soft-landing",), "0")):
+            with self.subTest(given=given, options=options):
+                saved, _ = self.play(f"latency.soft_landing={given}\n" if given else "", *options)
+                self.assertEqual(saved["latency.soft_landing"], kept)
+
+    def test_automatic_motion_detail_is_kept(self):
+        for given, options, kept in (("", (), "high"), ("auto", (), "auto"), ("auto", ("--motion-detail", "low"), "low"),
+                                     ("low", ("--motion-detail", "auto"), "auto")):
+            with self.subTest(given=given, options=options):
+                saved, _ = self.play(f"pipeline.flow={given}\n" if given else "", *options)
+                self.assertEqual(saved["pipeline.flow"], kept)
+
+    def test_picture_size_is_kept(self):
+        for given, kept in (("", "1080"), ("auto", "auto"), ("720", "720"), ("1440", "1440"), ("2160", "2160"),
+                            ("8", "1080")):
+            with self.subTest(given=given):
+                saved, log = self.play(f"picture.size={given}\n" if given else "")
+                self.assertEqual(saved["picture.size"], kept)
+                self.assertNotIn("live: picture size", log)   # --process-size decides
+        saved, log = self.play("", "--process-size", "auto")
+        self.assertEqual(saved["picture.size"], "auto")
+        self.assertIn("live: picture size 1280x720", log)   # nothing below it
+
+    def test_picture_size_follows_the_setting_the_source_and_the_screen(self):
+        with tempfile.TemporaryDirectory() as temp:
+            clip, settings, demo = Path(temp) / "clip.mp4", Path(temp) / "live.cfg", Path(temp) / "keys.txt"
+            make_clip(clip, "2560x1440", 30, 2)
+            demo.write_text("0.5 key F2\n3 click 1080p\n8 wait\n")
+            for given, screen, sizes in (("auto", "2560x1440", ["2560x1440", "1920x1080"]), ("auto", "1920x1080", []),
+                                         ("2160", "3840x2160", ["2560x1440", "1920x1080"])):
+                with self.subTest(given=given, screen=screen):
+                    settings.write_text(f"picture.size={given}\n")
+                    result = subprocess.run(
+                        [str(LIVE), "--config", str(settings), "--input", str(clip), "--method", "repeat", "--no-hud",
+                         "--loop", "--render-size", screen, "--render-to", "none", "--seconds", "40", "--demo-script",
+                         str(demo)], capture_output=True, text=True, env=clean_env(True), timeout=300)
+                    self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+                    found = [line.split()[-1] for line in result.stderr.splitlines() if "live: picture size" in line]
+                    self.assertEqual(found, sizes)
+                    self.assertIn("picture.size=1080\n", settings.read_text())
+            make_clip(clip, "1280x720", 30, 2)
+            demo.write_text("4 wait\n")
+            settings.write_text("")
+            result = subprocess.run(
+                [str(LIVE), "--config", str(settings), "--input", str(clip), "--method", "repeat", "--no-hud", "--loop",
+                 "--render-size", "1920x1080", "--render-to", "none", "--seconds", "40", "--demo-script", str(demo)],
+                capture_output=True, text=True, env=clean_env(True), timeout=300)
+            self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+            self.assertIn("live: picture size 1280x720", result.stderr)
+            self.assertIn("output 1920x1080 (Lanczos", result.stderr)
+
     def test_rife_precision_choices(self):
         for given, kept in (("", "auto"), ("8", "auto"), ("16", "16"), ("32", "32")):
             with self.subTest(given=given):
@@ -585,13 +638,13 @@ class CaptureTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
-    def play(self, *options, clip=None, seconds=6, env=None):
+    def play(self, *options, clip=None, seconds=6, env=None, software=True):
         log = self.dir / "timing.csv"
         result = subprocess.run(
             [str(LIVE), "--config", "none", "--input", str(clip or self.clip), "--process-size", "320x180", "--method",
              "repeat", "--render-to", "none", "--render-size", "320x180", "--seconds", str(seconds), "--timing-log",
              str(log), "--no-overlay", *options],
-            capture_output=True, text=True, env=dict(clean_env(True), **(env or {})), timeout=300)
+            capture_output=True, text=True, env=dict(clean_env(software), **(env or {})), timeout=300)
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         rows = [row for row in read_csv(log) if row["source"] not in ("", "none")]
         return rows, result.stderr
@@ -612,6 +665,23 @@ class CaptureTests(unittest.TestCase):
                 slips = sum(step != 1 for step in steps)
                 self.assertLessEqual(slips, 1 if ppm == 0 else 4, steps)
                 self.assertTrue(set(steps) <= {0, 1, 2}, set(steps))
+
+    @unittest.skipUnless(GPU, "requires hardware Vulkan (FRAMALEON_TEST_GPU=1)")
+    def test_soft_landing(self):
+        """A 30 fps game that misses its time by a refresh every 21."""
+        clip = self.dir / "drops.mkv"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60:d=12", "-vf",
+                        "select='not(mod(mod(n,21),2))*lt(mod(n,21),20)',fps=60", "-c:v", "ffv1", str(clip)], check=True)
+        for option, lands in (("--soft-landing", True), ("--no-soft-landing", False)):
+            with self.subTest(option=option):
+                cadence = self.dir / "cadence.csv"
+                rows, log = self.play("--method", "rife", "--process-size", "1280x720", "--motion-detail", "high", "--fps",
+                                      "60", "--fake-capture", "transfer=8", "--display-delay", "48", "--processing-log",
+                                      str(cadence), option, clip=clip, seconds=10, software=False)
+                landed = sum(row["action"] == "soft_landing" for row in read_csv(cadence))
+                self.assertGreater(landed, 10, log) if lands else self.assertEqual(landed, 0, log)
+                ticks = [int(row["content_tick"]) for row in rows]
+                self.assertEqual(ticks, sorted(ticks))   # never back in time
 
     def test_repeated_frames(self):
         """30 game frames a second in a 60 fps recording, clean and compressed."""

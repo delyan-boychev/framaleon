@@ -35,9 +35,10 @@ RefreshFit fitRefresh(double refreshHz, double outputFps, double tolerance = 0.0
 int64_t holdShortFrame(double position, int64_t shownTick, int shownCount, int refreshesPerFrame,
                        double hysteresis = 0.25);
 
+constexpr double kFollowEarly = 0.1;   // ticks
 // The same with one refresh per frame. While a captured frame's boundary drifts past the vblank, this keeps the frames
 // in order until the drift is clear, then repeats or skips one.
-int64_t followFrames(double position, int64_t shownTick, double hysteresis = 0.1);
+int64_t followFrames(double position, int64_t shownTick, double hysteresis = kFollowEarly);
 
 // How many refreshes each frame is shown for at a fixed refresh.
 std::vector<int> refreshCadence(double refreshHz, double outputFps, int frames, double phase = 0);

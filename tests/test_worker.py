@@ -382,6 +382,20 @@ class PlanTests(unittest.TestCase):
         plan, _ = self.plan("--capture", "--size", "3840x2160", "--process-size", "1920x1080")
         self.assertEqual(plan.input_size, (1920, 1080))   # capture defaults to the processing size
 
+    def test_a_video_larger_than_the_default_output_is_pointed_out(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for video, options, hint in (("2560x1440", (), "--size 2560x1440 keeps"), ("1920x1080", (), None),
+                                         ("1280x720", (), None), ("2560x1440", ("--size", "2560x1440"), None),
+                                         ("2560x1440", ("--size", "1280x720"), None)):
+                with self.subTest(video=video, options=options):
+                    clip = Path(temp) / f"{video}.mp4"
+                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=s={video}:d=0.1",
+                                    "-c:v", "libx264", str(clip)], check=True)
+                    plan, args = self.plan("--input", str(clip), *options)
+                    text = self.cli.describe_plan(plan, args)
+                    self.assertEqual("keeps its size" in text, bool(hint), text)
+                    self.assertIn(hint or "", text)
+
     def test_unworkable_combinations_fail_before_anything_runs(self):
         cases = [
             (["--size", "3840x2160", "--process-size", "1280x720"], "more than 2x the processing size"),
@@ -557,6 +571,18 @@ class EncoderTests(unittest.TestCase):
         self.assertIn("-rc cbr -b:v 12500000 -maxrate 12500000 -bufsize 12500000", command)
         command = " ".join(self.cli.encoder(self.args("--encoder", "libx264", "--qp", "20"), Path("out.mp4"), True))
         self.assertIn("-crf 20", command)
+
+    def test_the_macs_encoder(self):
+        command = " ".join(self.cli.encoder(self.args("--encoder", "h264_videotoolbox"), Path("out.mp4"), True))
+        self.assertIn("-c:v h264_videotoolbox", command)
+        self.assertIn("-bf 0 -q:v 69 -movflags", command)
+        command = " ".join(self.cli.encoder(self.args("--encoder", "hevc_videotoolbox", "--rate-control", "vbr",
+                                                      "--bitrate", "20"), Path("out.mp4"), True))
+        self.assertIn("-b:v 20000000 -maxrate 40000000 -tag:v hvc1", command)
+        command = " ".join(self.cli.encoder(self.args("--encoder", "h264_videotoolbox", "--rate-control", "cbr",
+                                                      "--bitrate", "20"), Path("out.mp4"), True))
+        self.assertIn("-b:v 20000000 -constant_bit_rate 1", command)
+        self.assertEqual([self.cli.videotoolbox_quality(qp) for qp in (0, 16, 51)], [100, 69, 1])
 
     def test_direct_encoder_settings(self):
         args = self.args("--gpu-encode", "--encoder", "hevc_nvenc", "--rate-control", "cbr", "--bitrate", "30",

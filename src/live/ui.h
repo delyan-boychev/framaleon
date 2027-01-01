@@ -12,6 +12,7 @@
 #include "vk/device_choice.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <future>
 #include <map>
@@ -35,6 +36,7 @@ struct UiConfig {
     float autoHideSec = 3;
     float scale = 0;            // 0: the display's DPI scale
     SyncMode sync = SyncMode::Auto;   // display.sync: auto, refresh (every vblank) or vrr (once per frame)
+    std::string picture = "1080";     // a PictureChoice
     std::string gpuUuid, gpuName;     // the graphics card to start on; both empty: chosen automatically
 };
 
@@ -149,7 +151,7 @@ public:
     }
     // Opens or closes the quit question.
     void showQuitConfirm(bool open) { confirmQuit_ = open; }
-    // What "Reset to defaults" goes back to.
+    // What "Reset all settings" goes back to.
     void setDefaults(const LiveSettings& settings) { defaults_ = settings; }
     void openSettings() { settingsOpen_ = true; }
     // Without a reporter that can send, there is no question and only "Copy report".
@@ -169,6 +171,9 @@ public:
     // Asks whether to send this report about the last run.
     void askAboutCrash(Report report) { crash_ = std::move(report); }
     void setPacing(const PacingInfo& pacing) { pacing_ = pacing; }
+    // The screen's size in pixels, and whether the command line set the picture's.
+    void setScreen(const PictureSize& screen) { screen_ = screen; }
+    void setPictureGiven(bool given) { pictureGiven_ = given; }
     void setOfferedHz(const std::vector<double>& hz) { offeredHz_ = hz; }
     void setStats(RunStats* stats) { stats_ = stats; }
     void setSound(const SoundStatus& sound) { sound_ = sound; }
@@ -209,7 +214,9 @@ private:
     UiActions drawSettings(Engine* engine, bool fullscreen);
     void drawPictureTab(Engine& engine, UiActions& actions);
     void drawMotionDetail(LiveSettings& settings, bool& changed);
+    void drawGpuLoad(const LiveSettings& settings);
     void drawOutputRate(LiveSettings& settings, bool& changed);
+    void drawPictureSize(UiActions& actions);
     void drawPrecision(LiveSettings& settings, bool& changed);
     void drawGpu(UiActions& actions);
     void drawDisplayTab(Engine* engine, bool fullscreen, UiActions& actions);
@@ -229,6 +236,7 @@ private:
     void getUpdate();
     void drawUpdateSwitch(UiActions& actions);
     void drawUpdateBadge();
+    void drawDownload();
     bool hasUpdateBadge() const { return update_.step != UpdateStatus::Step::None && !update_.skipped; }
     void drawNews();
     void drawUpdateQuestion(UiActions& actions);
@@ -259,6 +267,11 @@ private:
     InputConfig input_;
     SoundStatus sound_;
     UpdateStatus update_;
+    struct DownloadPoint {
+        double time, megabytes;
+    };
+    std::deque<DownloadPoint> downloadPoints_;   // of the last 3 s, for the speed
+    double downloadShown_ = 0;                   // megabytes, where the bar is
     Updater* updater_ = nullptr;
     bool askUpdates_ = false;          // ask on the first start
     bool newsOpen_ = false;
@@ -271,7 +284,7 @@ private:
     bool crashNoMore_ = false;         // "Don't ask again" is ticked
     bool reportShown_ = false;         // the data is shown
     std::string reportText_;
-    double reportMadeAt_ = -1e9, reportCopiedAt_ = -1e9;
+    double reportMadeAt_ = -1e9, reportCopiedAt_ = -1e9, resetAskedAt_ = -1e9;
     // Sliders that apply when they are let go.
     float sharpenEdit_ = -1, scaleEdit_ = 0, delayEdit_ = 0;
     bool customDelay_ = false;   // Custom was chosen, also while its value is a preset's
@@ -298,6 +311,8 @@ private:
     std::vector<double> offeredHz_;   // the rates that the screen has
     double overBudgetSince_ = -1;      // 120 fps output measured over its budget since (host seconds)
     bool outputFallback_ = true;
+    PictureSize screen_;
+    bool pictureGiven_ = false;
     void watchOutputBudget(Engine* engine, double now, UiActions& actions);
     void setLevel(int level, UiActions& actions);
 };

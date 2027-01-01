@@ -63,6 +63,40 @@ void modes() {
     check(pick(usb3, "yuyv") == "1920x1080@60 yuyv", "mode: a format when asked for");
     check(chooseMode({}, {}, 1920, 1080) == nullptr, "mode: none to choose from");
 
+    const auto largest = [](const std::vector<CaptureMode>& modes, const std::string& text) {
+        return largestPicture(modes, text).height;
+    };
+    const std::vector<CaptureMode> qhd = {{2560, 1440, 60, 1, PixelFormat::Mjpeg},
+                                          {2560, 1440, 30, 1, PixelFormat::Yuyv},
+                                          {1920, 1080, 60, 1, PixelFormat::Yuyv},
+                                          {1920, 1080, 120, 1, PixelFormat::Mjpeg}};
+    check(largest(usb2, "") == 1080 && largest({usb2[2]}, "") == 720, "picture: no more than the card has");
+    check(largest(usb3, "") == 1080, "picture: 4K at 30 fps does not count");
+    check(largest(usb3, "3840x2160") == 2160 && largest(usb3, "3840x2160@30") == 2160, "picture: 4K when asked for");
+    check(largest(qhd, "") == 1440, "picture: 1440p at 60 fps");
+    check(largest(qhd, "yuyv") == 1080, "picture: a format that is slow at 1440p");
+    check(largest(qhd, "@120") == 1080, "picture: a rate that 1440p does not have");
+    check(!largestPicture({}, "").known(), "picture: not known without modes");
+
+    const auto used = [](const char* choice, const PictureSize& source, const PictureSize& screen) {
+        return usedPictureSize(pictureChoice(choice), source, screen).height;
+    };
+    const PictureSize none, hd{1280, 720}, fhd{1920, 1080}, wqhd{2560, 1440}, uhd{3840, 2160}, wide{3440, 1440};
+    check(used("auto", uhd, uhd) == 2160 && used("auto", uhd, wqhd) == 1440 && used("auto", uhd, fhd) == 1080,
+          "picture: Auto stops at the screen's size");
+    check(used("auto", wqhd, uhd) == 1440 && used("auto", fhd, uhd) == 1080, "picture: Auto stops at the source's size");
+    check(used("2160", uhd, fhd) == 1080 && used("2160", wqhd, uhd) == 1440, "picture: a choice that is too large");
+    check(used("1080", uhd, uhd) == 1080 && used("", uhd, uhd) == 1080 && used("x", uhd, uhd) == 1080,
+          "picture: 1080p unless asked for more");
+    check(used("auto", uhd, wide) == 1440 && used("auto", fhd, {1366, 768}) == 1080, "picture: wide and small screens");
+    check(used("auto", hd, uhd) == 720 && used("1080", hd, uhd) == 720 && used("720", fhd, fhd) == 720,
+          "picture: 720p stays 720p");
+    check(used("1080", {1600, 900}, uhd) == 1080 && used("auto", {3440, 1440}, uhd) == 2160,
+          "picture: a size in between loses nothing");
+    check(pictureOption("4k") == "2160" && pictureOption("Auto") == "auto" && pictureOption("720p") == "720" &&
+              pictureOption("1280x720").empty() && pictureOption("").empty(), "picture: names on the command line");
+    check(used("1440", none, none) == 1440, "picture: nothing known yet");
+
     // What Windows lists for a card that has YUYV and MJPEG.
     std::vector<CaptureMode> windows = {{1920, 1080, 60, 1, PixelFormat::Yuyv},  {1920, 1080, 60, 1, PixelFormat::Nv12},
                                         {1920, 1080, 60, 1, PixelFormat::Mjpeg}, {2560, 1440, 60, 1, PixelFormat::Nv12},

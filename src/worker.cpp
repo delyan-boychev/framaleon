@@ -12,6 +12,7 @@
 #include "resources.h"
 #include "rife/model.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -215,9 +216,21 @@ void nvencCapsCommand() {
     std::string error;
     if (!context.init(error)) throw std::runtime_error(error);
     std::printf("Direct NVENC on %s:\n", context.deviceName().c_str());
-    std::printf("  interop: %s\n", context.externalMemory() && !context.isSoftware() ? "yes" : "no");
-    std::fflush(stdout);
-    for (const NvencCodec& codec : DirectEncoder::probe(context.physical())) {
+    const std::vector<NvencCodec> codecs = DirectEncoder::probe(context.physical());
+    const auto first = std::ranges::find_if(codecs, &NvencCodec::supported);
+    std::string problem = context.externalMemory() && first != codecs.end() ? "" : "not offered";
+    if (problem.empty()) {
+        // Sets everything up once, so that a run does not stop at it.
+        EncoderConfig config;
+        config.codec = first->codec;
+        try {
+            DirectEncoder(context.device(), context.physical(), 640, 360, 60, 1, config).finish();
+        } catch (const std::exception& failed) {
+            problem = failed.what();
+        }
+    }
+    std::printf("  interop: %s\n", problem.empty() ? "yes" : ("no, " + problem).c_str());
+    for (const NvencCodec& codec : codecs) {
         EncoderConfig config;
         config.codec = codec.codec;
         if (!codec.supported) {

@@ -75,6 +75,22 @@ const CaptureMode* chooseMode(const std::vector<CaptureMode>& modes, const ModeW
     return best == modes.end() ? nullptr : &*best;
 }
 
+PictureSize largestPicture(const std::vector<CaptureMode>& modes, const std::string& chosenMode) {
+    ModeWish wish;
+    parseModeWish(chosenMode, wish);
+    const double fps = wish.fps > 0 ? wish.fps : 60;
+    PictureSize largest;
+    for (size_t i = 1; i < kPictureChoices.size(); ++i) {   // without Auto
+        const PictureSize& wanted = kPictureChoices[i].size;
+        const CaptureMode* const mode = chooseMode(modes, wish, wanted.width, wanted.height);
+        if (!mode) return {};
+        const PictureSize size{mode->width, mode->height};
+        const bool fast = mode->fps() > 0.8 * fps;   // 50 fps is enough where 60 was asked for
+        if (size.holds(largest) && (fast || !largest.known())) largest = size;
+    }
+    return largest;
+}
+
 void dropDecoded(std::vector<CaptureMode>& modes) {
     const std::vector<CaptureMode> all = modes;
     std::erase_if(modes, [&](const CaptureMode& mode) {

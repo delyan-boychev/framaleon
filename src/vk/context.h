@@ -15,6 +15,15 @@
 
 namespace framaleon {
 
+// What sharing memory with CUDA needs.
+#ifdef _WIN32
+inline constexpr const char* kSharedMemoryExtension = "VK_KHR_external_memory_win32";
+inline constexpr const char* kSharedSemaphoreExtension = "VK_KHR_external_semaphore_win32";
+#else
+inline constexpr const char* kSharedMemoryExtension = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+inline constexpr const char* kSharedSemaphoreExtension = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
+#endif
+
 // Workgroups needed to cover `size` items with `local` items each.
 constexpr uint32_t groupsFor(uint32_t size, uint32_t local) { return (size + local - 1) / local; }
 

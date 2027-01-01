@@ -3,6 +3,32 @@
 The versions follow [Semantic Versioning](https://semver.org): the first number changes when settings or command-line
 options stop working as before, the second for new features, the third for fixes.
 
+## 1.3.0 (2027-01-01)
+
+### New
+
+- Soft landing: when the game misses a frame, the motion slows down for a moment, so the display delay can stay shorter. It is
+  on. You can turn it off in the Display tab if you prefer the most even motion.
+- The picture size is a setting: Auto, 720p, 1080p, 1440p or 4K. Auto matches the capture card and the screen. 1440p and 4K
+  need a faster graphics card.
+- Motion detail has Auto on Windows and Linux too, not only on the Mac. It goes one level lower when frames keep coming late.
+- On a Mac, `framaleon run` can encode and decode with the video chip: `--encoder h264_videotoolbox` or `hevc_videotoolbox`, and
+  `--hwdecode`.
+
+### Better
+
+- The settings are sorted into groups, and every one has an explanation.
+- Converting videos on Windows with an NVIDIA card is faster: the frames go straight to the card's encoder. In our test with a
+  GTX 1050 Ti it was about 15 % faster.
+- `framaleon run` says so when a video is larger than the output, and how to keep its size.
+- The download of an update shows its speed, and the bar moves smoothly.
+
+### Fixed
+
+- On macOS an update could stop without a word when Framaleon took long to close: nothing was installed, and nothing opened.
+  The update from 1.2.0 to 1.3.0 can still do this. If it does, open Framaleon and click "Try again".
+- Opening Framaleon during an update deleted the downloaded version. Now it says that the update is still being installed.
+
 ## 1.2.0 (2026-12-31)
 
 ### New

@@ -2,13 +2,17 @@
 #include "live/install.h"
 #include <SDL3/SDL.h>
 #include <cstdlib>
+#include <fstream>
 #include <string_view>
 #include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
 #include <filesystem>
-#elif defined(__APPLE__)
+#else
+#include <csignal>
+#endif
+#ifdef __APPLE__
 #include <filesystem>
 #include <unistd.h>
 #endif
@@ -85,6 +89,17 @@ bool startInstall(const std::string& file, const std::string& version, bool agai
                        app.string(), version, then});
 #else
     return false;
+#endif
+}
+
+bool installing(const std::string& folder) {
+#ifdef _WIN32
+    (void)folder;
+    return false;
+#else
+    int process = 0;
+    std::ifstream file(folder + "/installing");   // written by update_macos.sh
+    return file >> process && process > 1 && kill(process, 0) == 0;
 #endif
 }
 

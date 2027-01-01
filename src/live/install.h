@@ -12,6 +12,8 @@ bool canInstall();
 // Starts what replaces the app with the downloaded file. It waits until this app has closed, and starts the new version if
 // `again`. Returns false when it could not be started.
 bool startInstall(const std::string& file, const std::string& version, bool again);
+// Whether that is still at work. folder: the one of the downloaded file. macOS only: on Windows the installer shows itself.
+bool installing(const std::string& folder);
 // The installer sees by this that the app is running. Windows only.
 void showThatItRuns();
 

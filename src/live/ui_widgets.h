@@ -31,7 +31,7 @@ struct DelayPreset {
     const char* label;
     double ms;
 };
-constexpr DelayPreset kDelays[] = {{"Low", 30}, {"Normal", 48}, {"Smooth", 75}};
+constexpr DelayPreset kDelays[] = {{"Low", 30}, {"Normal", 48}, {"High", 75}};
 
 struct StrengthPreset {
     const char* label;
@@ -111,23 +111,6 @@ inline bool combo(const std::string& label, const char* preview) {
     const bool open = ImGui::BeginCombo(label.c_str(), elide(preview, room).c_str());
     probe::labelItem(id, label.c_str());
     return open;
-}
-
-// Sets the next item's width, leaving room for its label, and returns the label to give it. When there is no room the
-// label goes on a line of its own.
-inline std::string field(const char* label, float ems) {
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float avail = ImGui::GetContentRegionAvail().x;
-    const float labelWidth = ImGui::CalcTextSize(label, nullptr, true).x;
-    const float wanted = ImGui::GetFontSize() * ems;
-    const float room = avail - labelWidth - style.ItemInnerSpacing.x;
-    if (room >= std::min(wanted, ImGui::GetFontSize() * 6)) {
-        ImGui::SetNextItemWidth(std::min(wanted, room));
-        return label;
-    }
-    ImGui::TextUnformatted(label);
-    ImGui::SetNextItemWidth(std::min(wanted, avail));
-    return std::string("##") + label;
 }
 
 inline ImVec4 headroomColor(double free) { return free >= 0.10 ? kGreen : free >= 0.03 ? kAmber : kRed; }

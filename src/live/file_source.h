@@ -2,6 +2,7 @@
 // Decodes a video file into NV12 frames on the output grid, matching framaleon.py's decoder.
 #pragma once
 
+#include "live/picture_size.h"
 #include "live/video_source.h"
 
 #include <cstdint>
@@ -29,6 +30,7 @@ public:
     bool read(Frame& frame, FrameStamp& stamp) override;
     double fps() const override { return double(options_.fpsNumerator) / options_.fpsDenominator; }
     std::string description() const override { return description_; }
+    const PictureSize& size() const { return size_; }   // the file's own
 
 private:
     struct State;
@@ -36,6 +38,7 @@ private:
     FileSourceOptions options_;
     std::unique_ptr<State> state_;
     std::string description_;
+    PictureSize size_;
 };
 
 // Parses "60000/1001" or "60". Returns false when invalid.

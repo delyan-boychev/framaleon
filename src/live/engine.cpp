@@ -66,6 +66,7 @@ Engine::Engine(VkContext& context, const EngineOptions& options, bool paced, std
     settings_.rife = options.interpolate;
     settings_.hud = options.hudNet;
     settings_.hudLooseness = options.hudLooseness;
+    settings_.softLanding = options.softLanding;
     settings_.flow = options.flowSize;
     settings_.autoFlow = options.autoFlow;
     settings_.rifeBits = options.rifeBits;
@@ -177,6 +178,7 @@ void Engine::readFile() {
         {
             std::lock_guard lock(queueMutex_);
             sourceDescription_ = file.description();
+            fileSize_ = file.size();
             lapTicks_.push_back(tick);
         }
         bool gotOne = false;
@@ -460,7 +462,18 @@ void Engine::process() {
                 cutLevelCrossed_ += change.cutLevel;
             }
         }
-        if (!change.changed) continue;
+        if (!change.changed) {
+            const auto missing = [&] {
+                std::lock_guard lock(mutex_);
+                return tick - anchor >= usualGap();
+            };
+            if (missing()) {
+                softLand(anchor, tick);
+                closeKey();   // only now, or the screen takes the real frame while the extra one is made
+            }
+            continue;
+        }
+        closeKey();
         Settings wanted;
         int64_t usualGap = tick - anchor;
         double leadMs = 0;
@@ -480,9 +493,14 @@ void Engine::process() {
                                multiple_, FramePipeline::kMaxGenerated),
             tick - anchor, usualGap, multiple_, fps_, frameMs_ + outputMs_, fixedMs_, wanted.lookaheadMs,
             options_.latchMs + leadMs, outputMs_);
-        plan = catchUp(plan, anchor, usualGap, wanted);
-        bool shareMotion = plan.lead > 0;   // the HUD network prefers the midpoint
-        if (paced_ && multiple_ == 1 && tick - anchor > usualGap && plan.generated > 1) {
+        const bool landed = landedAt_ == anchor;
+        if (landed && plan.action == "interpolate") {
+            plan = OutputPlan{"soft_landing", int(tick - anchor - 2), 1, tick - anchor, 1};
+        } else if (!landed) {
+            plan = catchUp(plan, anchor, usualGap, wanted);
+        }
+        bool shareMotion = plan.lead > 0 && !landed;   // the HUD network prefers the midpoint
+        if (!landed && paced_ && multiple_ == 1 && tick - anchor > usualGap && plan.generated > 1) {
             const auto [oneMs, needMs] = recentForOne();
             const double allowed = longestDelay(wanted) - (longGapLeft_ ? 2 : 0);   // no switching back and forth
             const LongGap how = planLongGap(plan.generated, oneMs, needMs, frameMs_ + outputMs_, sharedMs_ + outputMs_,
@@ -495,7 +513,7 @@ void Engine::process() {
             }
         }
         pipeline_->setShareMotion(shareMotion);
-        pipeline_->setLead(plan.lead);
+        pipeline_->setLead(landed ? 0 : plan.lead);
         pipeline_->setHudLooseness(wanted.hudLooseness);
         applied_.hudLooseness = wanted.hudLooseness;
         renderInterval(anchor, tick, plan, multiple_, change, false, first, arrival);
@@ -637,6 +655,66 @@ void Engine::lowerDetail() {
 
 double Engine::longestDelay(const LiveSettings& settings) {
     return settings.autoDelay ? std::max(AutoDelay::kMaxMs, settings.lookaheadMs) : settings.lookaheadMs;
+}
+
+int64_t Engine::usualGap() const { return gaps_.empty() ? 1 : std::max<int64_t>(1, std::llround(median(gaps_))); }
+
+bool Engine::canSoftLand() const {
+    return paced_ && settings_.softLanding && settings_.rife && multiple_ == 1 && pipeline_->canRenderAgain();
+}
+
+void Engine::closeKey() {
+    std::lock_guard lock(mutex_);
+    openKey_ = -1;
+    ringChanged_.notify_all();
+}
+
+void Engine::softLand(int64_t anchor, int64_t tick) {
+    constexpr double kSpareMs = 2;
+    const int64_t key = anchor * kSubTicks;
+    double takes = 0;
+    {
+        std::lock_guard lock(mutex_);
+        const int64_t usual = usualGap();
+        if (openKey_ != key || tick - anchor != usual || usual < 2 || maxGap_ <= usual || paused_ || !clockStarted_ ||
+            firstRunMs_.size() < 3 || !canSoftLand()) {
+            return;
+        }
+        const double now = hostSeconds();
+        takes = landMs_.empty() ? sharedMs_ + outputMs_ + kSpareMs : median(landMs_);
+        // The screen may take a frame that much before its time.
+        const double early = refreshesPerFrame_ == 1 ? kFollowEarly * 1e3 / fps_ : 0;
+        landNeedMs_ = (now - keyTime(key)) * 1e3 + takes + early + finishLeadMs();
+        // The next frame comes one tick from now at the earliest. Is the delay long enough to make all of them then?
+        const double toFill = (timeOf(double(tick + 1)) - keyTime(key + kSubTicks)) * 1e3 + median(firstRunMs_) +
+                              finishLeadMs() + kSpareMs;
+        if (toFill <= settings_.lookaheadMs) return;
+        if (landNeedMs_ - early > settings_.lookaheadMs || shownKey_ >= key || !entries_.count(key)) {
+            ++landingsLate_;
+            return;
+        }
+    }
+    const int slot = acquireSlot();
+    if (slot < 0) return;
+    const double begun = hostSeconds();
+    // Half a tick before the frame, which was one tick after the generated one.
+    pipeline_->renderAgain(0.75f, slotImage(slot));
+    std::lock_guard lock(mutex_);
+    const double now = hostSeconds();
+    keep(landMs_, (now - begun) * 1e3, 5);
+    landNeedMs_ += (now - begun) * 1e3 - takes;
+    slots_[size_t(slot)].reserved = false;
+    const auto real = entries_.find(key);
+    if (shownKey_ >= key || real == entries_.end()) {
+        ++landingsLate_;
+        return;
+    }
+    publish(key + kSubTicks, real->second.slot, "original");
+    publish(key, slot, "generated");
+    landedAt_ = anchor;
+    ++landings_;
+    ++generatedFrames_;
+    ringChanged_.notify_all();
 }
 
 OutputPlan Engine::catchUp(const OutputPlan& plan, int64_t anchor, int64_t usualGap, const LiveSettings& settings) {
@@ -834,7 +912,7 @@ void Engine::renderInterval(int64_t anchor, int64_t next, const OutputPlan& plan
         }
         // Output ticks without a frame of their own repeat the one before.
         if (!plan.lead && plan.ticks > generated + 1) {
-            const auto left = entries_.find(base);
+            const auto left = entries_.find(landedAt_ == anchor ? key(1) : base);
             const int64_t stop = finished < generated ? int64_t(finished + 1) * plan.step : plan.ticks;
             for (int64_t offset = published ? int64_t(done + 1) * plan.step : 1; offset < stop; ++offset) {
                 if (offset % plan.step == 0 && offset / plan.step <= generated) continue;
@@ -881,6 +959,7 @@ void Engine::renderInterval(int64_t anchor, int64_t next, const OutputPlan& plan
             if (slots[size_t(i)] >= 0) slots_[size_t(slots[size_t(i)])].reserved = false;
         }
         if (!end) publish(next * kSubTicks, slots[size_t(generated) + 1], "original");
+        openKey_ = canSoftLand() && maxGap_ > usualGap() && !end ? next * kSubTicks : -1;
         ++intervals_;
         ++intervalsAtRate_;
         ++realFrames_;
@@ -910,7 +989,12 @@ void Engine::renderInterval(int64_t anchor, int64_t next, const OutputPlan& plan
             needMs = std::max(needMs, neededMs(now, keyTime(next * kSubTicks)));
             lateMs = std::max(lateMs, needMs - settings_.lookaheadMs);
             // Frames left out were not in time either.
-            const double delayNeeded = std::max(needMs, leftOutNeedMs_) + options_.latchMs;
+            double delayNeeded = std::max(needMs, leftOutNeedMs_) + options_.latchMs;
+            if (const double land = std::exchange(landNeedMs_, 0); land > 0) {
+                // With a shorter delay there would have been a soft landing.
+                const double longer = landedAt_ == anchor ? 0 : (double(gap) - median(gaps_)) * 1e3 / fps_;
+                delayNeeded = std::max(delayNeeded - longer, land + options_.latchMs);
+            }
             if (intervalsAtRate_ <= kAutoDelaySkip) autoDelay_.restart();
             else if (settings_.autoDelay && !paused_) {
                 setDelay(autoDelay_.add(delayNeeded, settings_.lookaheadMs, generated || leftOutNeedMs_ > 0));
@@ -1042,11 +1126,11 @@ bool Engine::waitDue(double target, double deadline) {
     std::unique_lock lock(mutex_);
     const auto submitted = [&] {
         const auto entry = entries_.find(wantedKey(target));
-        return entry != entries_.end() && inTime(entry->second, target);
+        return entry != entries_.end() && entry->first != openKey_ && inTime(entry->second, target);
     };
     const auto ready = [&] {
         return submitted() || stopping_ || !clockStarted_ || paused_ || rebuilding_ || stalled() ||
-               lastKey_ >= wantedKey(target) || (endTick_ >= 0 && lastKey_ >= endTick_);
+               (lastKey_ >= wantedKey(target) && wantedKey(target) != openKey_) || (endTick_ >= 0 && lastKey_ >= endTick_);
     };
     if (ready()) return false;
     const double wait = deadline - hostSeconds();
@@ -1131,6 +1215,10 @@ void Engine::printSummary() {
         std::fprintf(stderr, "Framaleon live: %lld frames handed over early, %lld not in time for that\n",
                      (long long)earlyPicks_, (long long)earlyRefused_);
     }
+    if (landings_ || landingsLate_) {
+        std::fprintf(stderr, "Framaleon live: %lld soft landings, %lld were too late\n", (long long)landings_,
+                     (long long)landingsLate_);
+    }
     if (leftOut_) {
         std::fprintf(stderr, "Framaleon live: %lld frames left out to catch up\n", (long long)leftOut_);
     }
@@ -1164,7 +1252,7 @@ LiveSettings Engine::settings() const {
 void Engine::setSettings(const LiveSettings& settings) {
     std::lock_guard lock(mutex_);
     setDelay(settings.lookaheadMs);
-    if (settings.autoDelay && !settings_.autoDelay) autoDelay_.restart();
+    if (settings.autoDelay && (!settings_.autoDelay || settings.softLanding != settings_.softLanding)) autoDelay_.restart();
     const bool keepLevel = settings.autoFlow && settings_.autoFlow;   // the caller may not know the new level yet
     const std::string level = settings_.flow;
     if (settings.autoFlow && !settings_.autoFlow) autoDetail_.restart();
@@ -1190,6 +1278,22 @@ void Engine::setWindowSize(uint32_t width, uint32_t height) {
     windowChangedAt_ = hostSeconds();
 }
 
+void Engine::useSettings(const LiveSettings& settings, EngineOptions& options) {
+    options.interpolate = settings.rife;
+    options.hudNet = settings.hud;
+    options.hudLooseness = settings.hudLooseness;
+    options.softLanding = settings.softLanding;
+    options.flowSize = settings.flow;
+    options.autoFlow = settings.autoFlow;
+    options.rifeBits = settings.rifeBits;
+    options.lookaheadMs = settings.lookaheadMs;
+    options.autoDelay = settings.autoDelay;
+    options.upscale = settings.upscale;
+    options.sharpen = settings.sharpen;
+    options.repeats = settings.repeats;
+    options.outputMultiple = settings.outputMultiple;
+}
+
 void Engine::setCapture(const CaptureSettings& settings) {
     if (capture_) capture_->configure(settings);
 }
@@ -1199,6 +1303,7 @@ EngineSnapshot Engine::snapshot() {
     {
         std::lock_guard queueLock(queueMutex_);
         snap.source = sourceDescription_;
+        snap.largest = fileSize_;
         snap.capture.skipped = queueSkipped_;
     }
     if (capture_) {
@@ -1207,6 +1312,7 @@ EngineSnapshot Engine::snapshot() {
         snap.capture = capture_->status();
         snap.capture.skipped += skipped;
         snap.source = capture_->description();
+        snap.largest = snap.capture.largest;
     }
     std::lock_guard lock(mutex_);
     const double now = hostSeconds();

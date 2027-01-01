@@ -42,6 +42,7 @@ def size(value):
 
 # The largest input, processing and output size.
 MAX_SIZE = (3840, 2160)
+DEFAULT_SIZE = (1920, 1080)
 
 
 def describe_size(value):
@@ -147,7 +148,7 @@ def decoder(args):
     elif args.start:
         command += ["-ss", str(args.start)]
     if args.hwdecode:
-        command += ["-hwaccel", "cuda"]
+        command += ["-hwaccel", HWACCEL]
     command += ["-i", str(args.input.resolve())]
     # Sample the input on the output's frame grid. Repeated frames stay: the worker looks for them.
     color = ":out_color_matrix=bt709:out_range=tv" if args.input_nv12 else ""
@@ -159,6 +160,11 @@ def decoder(args):
                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format={pixel_format}")
     return command + ["-map", "0:v:0", "-an", "-t", str(args.seconds), "-filter_threads", str(args.threads),
                       "-vf", filters, "-threads:v", "1", "-f", "rawvideo", "pipe:1"]
+
+
+def videotoolbox_quality(qp):
+    """Apple's encoder has a quality from 1 to 100 (best) instead of a quantizer from 51 to 0 (best)."""
+    return max(1, round(100 - qp * 100 / 51))
 
 
 def encoder(args, output, nv12):
@@ -177,6 +183,12 @@ def encoder(args, output, nv12):
         else:
             peak = bitrate if args.rate_control == "cbr" else 2 * bitrate
             command += ["-b:v", str(bitrate), "-maxrate", str(peak), "-bufsize", str(peak)]
+    elif args.encoder.endswith("_videotoolbox"):
+        if args.rate_control == "constqp":
+            command += ["-q:v", str(videotoolbox_quality(args.qp))]
+        else:
+            command += ["-b:v", str(bitrate)]
+            command += ["-constant_bit_rate", "1"] if args.rate_control == "cbr" else ["-maxrate", str(2 * bitrate)]
     else:
         command += ["-preset", "veryfast"]
         if args.rate_control == "constqp":
@@ -187,7 +199,7 @@ def encoder(args, output, nv12):
             command += ["-b:v", str(bitrate), "-minrate", str(bitrate), "-maxrate", str(bitrate),
                         "-bufsize", str(bitrate), "-x264-params", "nal-hrd=cbr"]
         command += ["-threads", str(args.threads)]
-    if args.encoder == "hevc_nvenc":
+    if args.encoder in ("hevc_nvenc", "hevc_videotoolbox"):
         command += ["-tag:v", "hvc1"]
     return command + ["-movflags", "+faststart", str(output)]
 
@@ -213,7 +225,9 @@ def rate_spec(args):
     return f"{args.rate_control}:{round(args.bitrate * 1e6)}"
 
 
+HWACCEL = "videotoolbox" if sys.platform == "darwin" else "cuda"   # FFmpeg's name for decoding on the GPU
 CUDA = "nvcuda.dll" if os.name == "nt" else "libcuda.so.1"
+NVENC = "nvEncodeAPI64.dll" if os.name == "nt" else "libnvidia-encode.so.1"
 
 
 def load_library(name):
@@ -258,8 +272,8 @@ def probe_direct_nvenc(worker):
     interop: the Vulkan device shares memory with CUDA. codecs: {encoder: (max width, max height, rate controls)}."""
     if not worker.is_file():
         return False, {}, "the worker is not built"
-    if load_library("libnvidia-encode.so.1") is None:
-        return False, {}, "no libnvidia-encode (NVIDIA driver)"
+    if load_library(NVENC) is None:
+        return False, {}, f"no {NVENC} (NVIDIA driver)"
     if not cuda_ready():
         return False, {}, "no CUDA driver"
     try:
@@ -330,11 +344,14 @@ def resolve_paths(args, plan):
             args.hwdecode, notes["decode"] = False, "capture input"
         elif getattr(args, "input", None) is None or not args.input.is_file():
             args.hwdecode, notes["decode"] = False, "no input file to try: doctor --input FILE"
+        elif sys.platform == "darwin":
+            args.hwdecode, notes["decode"] = False, "--hwdecode uses the video chip"
         else:
             args.hwdecode, reason = probe_cuda_decode(args.input, getattr(args, "start", 0))
             notes["decode"] = "" if args.hwdecode else reason
     off = lambda key: f" (auto: {notes[key]})" if notes.get(key) else ""
-    plan.paths = (("GPU (CUDA, --hwdecode)" if args.hwdecode else "CPU (FFmpeg)" + off("decode")),
+    chip = "VideoToolbox" if HWACCEL == "videotoolbox" else "CUDA"
+    plan.paths = ((f"GPU ({chip}, --hwdecode)" if args.hwdecode else "CPU (FFmpeg)" + off("decode")),
                   "NV12 (--input-nv12)" if args.input_nv12 else "RGBA (--input-rgba)",
                   None if replay else "" if args.gpu_encode else off("encode"))
     return plan
@@ -363,7 +380,7 @@ def resolve_plan(args):
     check_size("The output size (--size)", output)
     check_size("The processing size (--process-size)", processing)
     plan = SimpleNamespace(output=output, processing=processing, upscale=output != processing, input=None,
-                           input_size=None, flow=None, padded=None)
+                           input_size=None, shrunk=False, flow=None, padded=None)
     capture_size = getattr(args, "capture_size", None)
     if getattr(args, "capture", False):
         plan.input_size = capture_size or processing
@@ -376,6 +393,8 @@ def resolve_plan(args):
         if plan.input_size:
             check_size(f"The input video {args.input.name}", plan.input_size)
         plan.input = f"file {args.input.name}" + (f", {describe_size(plan.input_size)}" if plan.input_size else "")
+        plan.shrunk = bool(plan.input_size) and processing == output == DEFAULT_SIZE and (
+            plan.input_size[0] > output[0] or plan.input_size[1] > output[1])
 
     if plan.upscale:
         if output[0] < processing[0] or output[1] < processing[1]:
@@ -429,6 +448,8 @@ def resolve_plan(args):
 
 
 def describe_rate(args):
+    if args.rate_control == "constqp" and args.encoder.endswith("_videotoolbox"):
+        return f"quality {videotoolbox_quality(args.qp)} of 100"
     if args.rate_control == "constqp":
         return f"constant QP {args.qp}" if args.encoder.endswith("_nvenc") else f"CRF {args.qp}"
     return f"{args.rate_control.upper()} {args.bitrate:g} Mbit/s"
@@ -440,6 +461,9 @@ def describe_plan(plan, args):
     lines.append(f"  Input:       {plan.input or 'none given (--input FILE or --capture)'}"
                  + (f", scaled to {describe_size(plan.processing)}" if plan.input_size and
                     plan.input_size != plan.processing else ""))
+    if plan.shrunk:
+        width, height = (side & ~1 for side in plan.input_size)
+        lines.append(f"               larger than the default output: --size {width}x{height} keeps its size")
     lines.append(f"  Processing:  {describe_size(plan.processing)}, "
                  + ("RIFE 4.6 frame generation" if plan.interpolate else "real frames repeated (--method repeat)"))
     if plan.interpolate and plan.flow:
@@ -729,12 +753,12 @@ def doctor(args):
     interop = "[yes] Direct NVENC interop" in chosen
 
     print("\nEncoders")
-    cuda, nvenc = load_library(CUDA), load_library("libnvidia-encode.so.1")
+    cuda, nvenc = load_library(CUDA), load_library(NVENC)
     cuda_ready = cuda is not None and cuda.cuInit(0) == 0
     direct = args.worker.is_file() and interop and cuda_ready and nvenc is not None
     print(f"  [{'yes' if direct else 'no '}] direct NVENC (--gpu-encode): worker built "
           f"{'yes' if args.worker.is_file() else 'no'}, Vulkan-CUDA interop {'yes' if interop else 'no'}, "
-          f"CUDA {'yes' if cuda_ready else 'no'}, libnvidia-encode {'yes' if nvenc is not None else 'no'}")
+          f"CUDA {'yes' if cuda_ready else 'no'}, NVENC {'yes' if nvenc is not None else 'no'}")
     if direct:
         # The worker opens an NVENC session on the chosen GPU and lists its codecs.
         caps = subprocess.run([str(args.worker), "nvenc-caps"], capture_output=True, text=True, timeout=60)
@@ -751,8 +775,8 @@ def doctor(args):
     built = ffmpeg_encoders()
     nodes = sorted(Path("/dev/dri").glob("renderD*"))
     render_node = nodes[0] if nodes else None
-    for api in ("nvenc", "vaapi"):
-        for codec in ("h264", "hevc", "av1"):
+    for api in ("videotoolbox",) if sys.platform == "darwin" else ("nvenc", "vaapi"):
+        for codec in ("h264", "hevc") if api == "videotoolbox" else ("h264", "hevc", "av1"):
             name = f"{codec}_{api}"
             if name not in built:
                 print(f"  [no ] ffmpeg {name}: not built into ffmpeg")
@@ -829,7 +853,7 @@ def hud_option(parser):
 
 def output_options(parser):
     """The sizes and encoding of a run. doctor takes them too, to show the plan."""
-    parser.add_argument("--size", type=size, default=(1920, 1080),
+    parser.add_argument("--size", type=size, default=DEFAULT_SIZE,
                         help="output dimensions, up to 3840x2160 (default: 1920x1080)")
     parser.add_argument("--fps", type=rate, default=Fraction(60000, 1001))
     parser.add_argument("--process-size", type=size,
@@ -842,16 +866,17 @@ def output_options(parser):
     parser.add_argument("--nis-strength", type=number(0, 1), help="NIS edge enhancement strength (default: 0.35)")
     parser.add_argument("--method", choices=("rife", "repeat"), default="rife",
                         help="rife: RIFE 4.6 frame generation (motion at --motion-detail); repeat: hold real frames")
-    parser.add_argument("--encoder", choices=("auto", "h264_nvenc", "hevc_nvenc", "av1_nvenc", "libx264"),
-                        default="auto", help="(default: auto, h264_nvenc on NVIDIA cards, else libx264 on the CPU; doctor "
-                                             "lists what works)")
+    parser.add_argument("--encoder", choices=("auto", "h264_nvenc", "hevc_nvenc", "av1_nvenc", "h264_videotoolbox",
+                                                "hevc_videotoolbox", "libx264"),
+                        default="auto", help="(default: auto, h264_nvenc on NVIDIA cards, else libx264 on the CPU; "
+                                             "videotoolbox is the Mac's video chip; doctor lists what works)")
     parser.add_argument("--gpu-encode", action=argparse.BooleanOptionalAction, default=None,
                         help="encode NV12 directly from shared GPU surfaces with NVENC, at the output size, with no "
                              "encoder pipe (default: on when the GPU, the encoder and --fps allow it; doctor shows "
                              "the choice)")
     parser.add_argument("--rate-control", choices=("constqp", "vbr", "cbr"), default="constqp",
-                        help="constqp: constant quantizer (--qp; CRF for libx264); vbr or cbr: --bitrate "
-                             "(default: constqp)")
+                        help="constqp: constant quantizer (--qp; CRF for libx264, a quality for videotoolbox); vbr or cbr: "
+                             "--bitrate (default: constqp)")
     parser.add_argument("--qp", type=int, choices=range(52), metavar="0-51",
                         help="quantizer for --rate-control constqp (default: 16)")
     parser.add_argument("--bitrate", type=number(.1, 1000), help="Mbit/s for --rate-control vbr or cbr")
@@ -874,8 +899,8 @@ def input_options(process, *, default_max_gap=4):
 def decode_options(parser):
     """How frames reach the worker. resolve_paths decides what is left out."""
     parser.add_argument("--hwdecode", action=argparse.BooleanOptionalAction, default=None,
-                        help="decode the input on the GPU with CUDA (default: on when a trial decode of the file "
-                             "works on the GPU)")
+                        help="decode the input on the GPU with CUDA, or on a Mac with its video chip (default: on when a "
+                             "trial decode with CUDA works, off on a Mac)")
     parser.add_argument("--input-nv12", dest="input_nv12", action="store_const", const=True, default=None,
                         help="transfer limited-range BT.709 NV12 from the decoder to the worker (the default)")
     parser.add_argument("--input-rgba", dest="input_nv12", action="store_const", const=False,

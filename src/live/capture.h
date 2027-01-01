@@ -3,6 +3,7 @@
 // Implemented per system in capture_v4l2.cpp, capture_avfoundation.mm and capture_mediafoundation.cpp.
 #pragma once
 
+#include "live/picture_size.h"
 #include "live/video_source.h"
 
 #include <cstdint>
@@ -109,6 +110,9 @@ struct CaptureSettings {
     bool operator==(const CaptureSettings&) const = default;
 };
 
+// The largest picture that chooseMode() finds without losing frame rate. Not known without modes.
+PictureSize largestPicture(const std::vector<CaptureMode>& modes, const std::string& chosenMode);
+
 // How a card's colours are coded. Raw video rarely says, so auto takes what the driver states, else BT.709 limited from
 // 720 lines up. MJPEG is BT.601 full by its standard.
 struct CaptureColors {
@@ -130,6 +134,7 @@ struct CaptureStatus {
     std::string device, id;          // the card in use: CaptureDevice::name and id
     std::string model;               // CaptureDevice::model, or its name
     std::string mode;                // its mode's name
+    PictureSize largest;             // largestPicture() of the card
     CaptureColors colors;
     int64_t skipped = 0;    // frames passed over to stay at the newest one
     int64_t missing = 0;    // frames the card counted but did not deliver

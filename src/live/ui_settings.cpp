@@ -28,31 +28,47 @@ struct Help {
     const char* unsure;
 };
 constexpr Help kGeneration{"Adds new frames between the game's own for smoother motion.", "High", "On"};
-constexpr Help kMotion{"Higher handles fast motion better.", "High", "High"};
-constexpr Help kOutput{"How many frames per second you see. 120 needs a 120 Hz screen, or a faster one with VRR.", "High at 120", "60 fps"};
-constexpr Help kHud{"Keeps text and HUD sharp.", "Medium", "On"};
+constexpr Help kMotion{"The size at which movement is measured. Higher handles fast motion better.", "High", "High"};
+constexpr Help kOutput{"How many frames per second you see. 120 needs a 120 Hz screen, or a faster one with VRR.",
+                       "High at 120", "60 fps"};
+constexpr Help kHud{"Keeps text and HUD sharp in the new frames.", "Medium", "On"};
 constexpr Help kHudStrength{"Higher keeps the HUD steadier. Lower it if parts of the scene stick.", "None", "Normal"};
+constexpr Help kPicture{"The size of the frames that RIFE makes. Auto matches the input and the screen. "
+                        "Upscaling then fills the screen.",
+                        "High above 1080p", "1080p"};
 constexpr Help kUpscaling{"Fits the picture to a larger screen with less blur.", "Depends on the screen's size", "Lanczos"};
 constexpr Help kSharpening{"Makes the picture crisper. Too much looks harsh.", "Low, more on a larger screen", "Your taste"};
 constexpr Help kPrecision{"16 bit is faster, 32 bit a little more exact. Both look the same.", "Lower with 16 bit",
                           "Auto"};
-constexpr Help kGpu{"Which card does the work. Auto picks the fastest type.", "None", "Auto"};
+constexpr Help kGpu{"Which graphics card does the work. Auto picks the fastest type.", "None", "Auto"};
 constexpr Help kCompare{"Shows the picture without upscaling and sharpening while you hold it.", nullptr, nullptr};
 constexpr Help kDelay{"Lower feels more responsive. Auto finds the lowest that stays smooth.", "None", "Auto"};
+constexpr Help kSoftLanding{"When the game misses a frame, the motion slows down for a moment, so the delay can stay short. Off: "
+                            "the motion stays even, but the delay gets longer.", "None", "On"};
 constexpr Help kSync{"How frames are timed to your screen. VRR needs a G-Sync or FreeSync screen, in fullscreen.", "None",
                      "Auto"};
-constexpr Help kScale{"The size of this window and the overlay.", nullptr, nullptr};
-constexpr Help kMode{"The size and rate your card sends. Match your console's output.", "None", "Automatic"};
+constexpr Help kScale{"The size of this window and the overlay. Auto follows the screen.", nullptr, "Auto"};
+constexpr Help kLevel{"How much the overlay shows. F1 goes through the choices.", nullptr, nullptr};
+constexpr Help kBar{"Shows the minimal overlay as a thin bar along the edge.", nullptr, nullptr};
+constexpr Help kCorner{"Where the overlay sits.", nullptr, nullptr};
+constexpr Help kOpacity{"How dark the overlay's background is.", nullptr, nullptr};
+constexpr Help kHide{"How long the overlay's buttons stay after you move the mouse.", nullptr, nullptr};
+constexpr Help kDevice{"Which capture card to use. Auto takes the first one.", "None", "Auto"};
+constexpr Help kMode{"The size and rate your card sends. Match your console's output.", "None", "Auto"};
 constexpr Help kMatrix{"Change it if reds and greens look slightly wrong.", "None", "Auto"};
 constexpr Help kRange{"Change it if black looks grey, or dark areas lose their detail. If this window is too dark as well, "
                       "it is the TV's HDMI black level.", "None", "Auto"};
-constexpr Help kRepeats{"How the app spots repeated frames. Change it only if motion stutters.", "None", "Auto"};
-constexpr Help kSoundInput{"Where the game's sound comes from.", "None", "Automatic"};
+constexpr Help kRepeats{"How the app spots repeated frames: Exact for a clean signal, Compressed for MJPEG and video files. "
+                        "Change it only if motion stutters.", "None", "Auto"};
+constexpr Help kSoundInput{"Where the game's sound comes from. Auto takes the capture card's.", "None", "Auto"};
+constexpr Help kSoundOutput{"Where you hear it. Auto follows the system's setting.", "None", "Auto"};
+constexpr Help kVolume{"How loud Framaleon plays the game's sound.", nullptr, nullptr};
 constexpr Help kOffset{"Move it right if you hear things before you see them, left if after.", "None", "0 ms"};
-constexpr const Help* kHelps[] = {&kGeneration, &kMotion, &kOutput, &kHud,   &kHudStrength, &kUpscaling,
-                                  &kSharpening, &kCompare, &kDelay, &kSync,  &kScale,       &kMode,
-                                  &kMatrix,     &kRange,  &kRepeats, &kSoundInput,  &kOffset,      &kGpu,
-                                  &kPrecision};
+constexpr Help kReset{"Sets everything back except your choices under Reports. Click twice.", nullptr, nullptr};
+constexpr const Help* kHelps[] = {&kLevel, &kBar, &kCorner, &kOpacity, &kHide, &kDevice, &kSoundOutput,
+                                  &kVolume, &kReset, &kGeneration, &kMotion, &kOutput, &kHud, &kHudStrength,
+                                  &kUpscaling, &kSharpening, &kCompare, &kDelay, &kSoftLanding, &kSync, &kScale, &kMode,
+                                  &kMatrix, &kRange, &kRepeats, &kSoundInput, &kOffset, &kGpu, &kPrecision};
 
 const Help* hovered = nullptr;   // the setting to explain this frame
 
@@ -102,6 +118,38 @@ void note(const ImVec4& color, const std::string& text) {
 const char* const kNewCode = "(a random number, new for each report)";
 ReportChoice allReports() { return {ReportChoice::kQuestion, true, true, true}; }
 
+// The name of a setting on the left, and what is drawn during its life to the right of it. On a narrow window the name goes
+// on a line of its own.
+class Row {
+public:
+    explicit Row(const char* name) {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        float column = 0;
+        for (const char* widest : {"Repeated frames", "Hide buttons after", "Display delay (L)"}) {
+            column = std::max(column, ImGui::CalcTextSize(widest).x + 2 * style.ItemSpacing.x);
+        }
+        const bool beside = ImGui::GetContentRegionAvail().x - column > ImGui::GetFontSize() * 11;
+        const float left = ImGui::GetCursorPosX();
+        if (beside) ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(name);
+        if (beside) ImGui::SameLine(left + column);
+        ImGui::BeginGroup();
+        ImGui::PushID(name);
+    }
+    ~Row() {
+        ImGui::PopID();
+        ImGui::EndGroup();
+    }
+    Row(const Row&) = delete;
+    Row& operator=(const Row&) = delete;
+};
+
+// The label for a slider or list in a Row: hidden, but known to the UI probe. Also sets its width.
+std::string control(const char* name, float ems) {
+    ImGui::SetNextItemWidth(std::min(ImGui::GetFontSize() * ems, ImGui::GetContentRegionAvail().x));
+    return std::string("##") + name;
+}
+
 // Radio buttons in a row, which wrap when it is full. Returns the index clicked, or -1.
 template <typename Label, typename Enabled>
 int radios(int count, int selected, Label&& label, Enabled&& enabled) {
@@ -132,7 +180,8 @@ bool nameCombo(const char* label, std::string& value, const std::vector<Choice>&
         if (value == choice.value) preview = choice.label;
     }
     bool changed = false;
-    if (!combo(field(label, 16), preview.c_str())) return false;
+    const Row row(label);
+    if (!combo(control(label, 24), preview.c_str())) return false;
     int id = 0;
     for (const Choice& choice : fixed) {
         if (selectable(choice.label, value == choice.value, id++) && value != choice.value) {
@@ -154,34 +203,38 @@ bool nameCombo(const char* label, std::string& value, const std::vector<Choice>&
 
 void Ui::drawMotionDetail(LiveSettings& settings, bool& changed) {
     const Setting setting(kMotion);
-    ImGui::SeparatorText("Motion detail");
+    const Row row("Motion detail");
     const int rows = flowRows(settings.flow);
     int level = -1;
     for (int i = 0; i < int(kFlowPresets.size()); ++i) {
         if (rows == int(kFlowPresets[size_t(i)].rows)) level = i;
     }
-    // Auto comes first, where there is one.
-    const int first = kHasAutoDetail ? 1 : 0;
-    const int selected = settings.autoFlow ? 0 : level < 0 ? -1 : level + first;
-    const int clicked = radios(int(kFlowPresets.size()) + first, selected,
-                               [&](int i) { return std::string(i < first ? "Auto" : kDetailLabels[i - first]); }, kAll);
+    // Auto comes first.
+    const int selected = settings.autoFlow ? 0 : level < 0 ? -1 : level + 1;
+    const int clicked = radios(int(kFlowPresets.size()) + 1, selected,
+                               [&](int i) { return std::string(i == 0 ? "Auto" : kDetailLabels[i - 1]); }, kAll);
     if (clicked >= 0 && clicked != selected) {
-        settings.autoFlow = clicked < first;
-        settings.flow = settings.autoFlow ? "high" : kFlowPresets[size_t(clicked - first)].name;
+        settings.autoFlow = clicked == 0;
+        settings.flow = settings.autoFlow ? "high" : kFlowPresets[size_t(clicked - 1)].name;
         changed = true;
     }
     if (settings.autoFlow && level >= 0) note(kGrey, format("Now: %s. Goes lower if frames keep coming late.", kDetailLabels[level]));
     if (selected < 0) ImGui::TextDisabled("Your own: %s", settings.flow.c_str());
 
+}
+
+void Ui::drawGpuLoad(const LiveSettings& settings) {
     if (live_.rebuilding) return note(kAmber, "Applying...");
-    if (!live_.applied.rife) return note(kGrey, "GPU: not used while frame generation is off");
+    if (!live_.applied.rife) return note(kGrey, "Low while frame generation is off.");
     const OutputCost cost = currentCost(engine_);
-    if (!cost.known) return note(kGrey, "GPU: measuring...");
+    if (!cost.known) return note(kGrey, "Measuring...");
     const double free = cost.headroom99;
-    const std::string amount = free >= 0 ? format("GPU: %.0f%% to spare", std::floor(100 * free))
-                                         : std::string("GPU: too slow");
-    note(headroomColor(free), amount);
-    if (free >= 0.03 || (settings.autoFlow && level > 0)) return;
+    const std::string amount = free >= 0 ? format("%.0f%% to spare", std::floor(100 * free))
+                                         : std::string("Too slow");
+    const bool lowers = settings.autoFlow && flowRows(settings.flow) > int(kFlowPresets[0].rows);   // by itself
+    const bool advise = free < 0.03 && !lowers;
+    if (free >= 0 || !advise) note(headroomColor(free), amount);
+    if (!advise) return;
     // The best lower size that would fit, else another way out.
     const int current = flowRows(live_.applied.flow);
     const double motion = engine_.stageMs[FramePipeline::Interpolate];
@@ -194,12 +247,14 @@ void Ui::drawMotionDetail(LiveSettings& settings, bool& changed) {
     }
     const bool delay = cost.budget.latencyMs < cost.budget.throughputMs && engine_.longestDelayMs < kDelays[2].ms - 1;
     note(kAmber, delay ? "Too slow for this display delay. Raise it on the Display tab."
-                       : "Too slow for this GPU. Try turning HUD protection or sharpening off.");
+                 : live_.height > kPictureChoices[kDefaultPicture].size.height && !pictureGiven_
+                     ? "Too slow for this GPU. Try a smaller picture size."
+                     : "Too slow for this GPU. Try turning HUD protection or sharpening off.");
 }
 
 void Ui::drawOutputRate(LiveSettings& settings, bool& changed) {
     const Setting setting(kOutput);
-    ImGui::SeparatorText("Output");
+    const Row row("Output");
     OutputCost costs[3];
     double fps[3] = {};
     for (int m = 1; m <= 2; ++m) {
@@ -224,26 +279,52 @@ void Ui::drawOutputRate(LiveSettings& settings, bool& changed) {
     if (!high.fitsDisplay) {
         note(color, name + " " + screenNeeded(present_.refreshHz, fps[2]) + ".");
     } else if (high.known && high.p99 < high.budget.throughputMs * (1 - kRefuseHeadroom)) {
-        note(color, name + " needs a longer display delay. Try Smooth.");
+        note(color, name + " needs a longer display delay. Try High.");
     } else if (high.known) {
         note(color, flowRows(settings.flow) > int(kFlowPresets[0].rows) ? name + " needs a faster GPU or a lower motion detail."
                                                                        : name + " needs a faster GPU.");
     }
 }
 
+void Ui::drawPictureSize(UiActions& actions) {
+    const Setting setting(kPicture);
+    const Row row("Picture size");
+    const PictureSize now{live_.width, live_.height};
+    if (pictureGiven_) return note(kGrey, format("%ux%u, set on the command line.", now.width, now.height));
+    const auto usable = [&](int i) { return sourceFills(live_.largest, size_t(i)) && screenShows(screen_, size_t(i)); };
+    const int count = int(kPictureChoices.size());
+    int selected = 0;
+    for (int i = 0; i < count; ++i) {
+        if (config_.picture == kPictureChoices[size_t(i)].value) selected = i;
+    }
+    const int clicked = radios(count, selected, [](int i) { return std::string(kPictureChoices[size_t(i)].label); }, usable);
+    if (clicked >= 0 && clicked != selected) {
+        config_.picture = kPictureChoices[size_t(clicked)].value;
+        actions.configChanged = true;
+    }
+    for (int i = 1; i < count; ++i) {
+        const PictureChoice& choice = kPictureChoices[size_t(i)];
+        if (choice.size == now && i != selected) note(kGrey, format("Now: %s", choice.label));
+    }
+    int first = 1;   // the first that has no use here
+    while (first < count && usable(first)) ++first;
+    if (first == count) return;
+    const std::string name = kPictureChoices[size_t(first)].label;
+    if (!screenShows(screen_, size_t(first))) note(kGrey, name + " needs a larger screen.");
+    else if (!live_.capturing) note(kGrey, "The video is smaller than " + name + ".");
+    else if (!input_.capture.mode.empty()) note(kGrey, name + " needs a larger Mode on the Input tab.");
+    else note(kGrey, name + " needs a capture card that sends it at 60 fps.");
+}
+
 void Ui::drawPrecision(LiveSettings& settings, bool& changed) {
     const Setting setting(kPrecision);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("RIFE precision");
-    sameLineIfFits(toggleWidth(kPrecisions[0].label));
+    const Row row("RIFE precision");
     int selected = 0;
     for (int i = 0; i < int(std::size(kPrecisions)); ++i) {
         if (settings.rifeBits == kPrecisions[i].value) selected = i;
     }
-    ImGui::PushID("precision");   // Motion detail has an Auto too
     const int clicked = radios(int(std::size(kPrecisions)), selected,
                                [](int i) { return std::string(kPrecisions[i].label); }, kAll);
-    ImGui::PopID();
     if (clicked >= 0 && clicked != selected) {
         settings.rifeBits = kPrecisions[clicked].value;
         changed = true;
@@ -261,7 +342,7 @@ void Ui::drawGpu(UiActions& actions) {
     };
     const auto saved = [&] { return !config_.gpuUuid.empty() || !config_.gpuName.empty(); };
     const std::string preview = !saved() ? "Auto" : selected < 0 ? config_.gpuName : gpus_.entries[size_t(selected)].label;
-    ImGui::TextUnformatted("Graphics card");
+    const Row row("Graphics card");
     ImGui::SetNextItemWidth(-FLT_MIN);   // the whole row, or the numbers of equal cards are cut off
     bool changed = false;
     if (combo("##Graphics card", preview.c_str())) {
@@ -281,10 +362,10 @@ void Ui::drawGpu(UiActions& actions) {
     const int now = gpus_.find(config_.gpuUuid, config_.gpuName);
     const int wanted = now < 0 ? gpus_.automatic : gpus_.entries[size_t(now)].index;
     if (gpuGiven_) {
-        note(kGrey, "The command line chose the card for this run.");
+        note(kGrey, "The command line chose the graphics card for this run.");
     } else {
-        if (saved() && now < 0) note(kAmber, "This card was not found, so Auto is used.");
-        if (wanted != gpus_.running) note(kAmber, "Restart to use this card.");
+        if (saved() && now < 0) note(kAmber, "This graphics card was not found, so Auto is used.");
+        if (wanted != gpus_.running) note(kAmber, "Restart to use this graphics card.");
     }
     if (changed) ImGui::SetScrollHereY(1.0f);   // the note may be new, and below the edge
 }
@@ -292,10 +373,14 @@ void Ui::drawGpu(UiActions& actions) {
 void Ui::drawPictureTab(Engine& engine, UiActions& actions) {
     LiveSettings settings = engine.settings();
     bool changed = false;
+    ImGui::SeparatorText("Smoothness");
     {
         const Setting setting(kGeneration);
-        changed |= ImGui::Checkbox("Frame generation (R)", &settings.rife);
+        changed |= ImGui::Checkbox("RIFE frame generation (R)", &settings.rife);
     }
+    const bool generating = settings.rife;
+    if (!generating) note(kGrey, "Off: you see only the game's own frames. The grey settings need it.");
+    ImGui::BeginDisabled(!generating);
     drawMotionDetail(settings, changed);
     drawOutputRate(settings, changed);
     ImGui::SeparatorText("HUD");
@@ -306,17 +391,13 @@ void Ui::drawPictureTab(Engine& engine, UiActions& actions) {
     {
         const Setting setting(kHudStrength);
         ImGui::BeginDisabled(!settings.hud);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("HUD strength");
-        sameLineIfFits(toggleWidth(kStrengths[0].label));
+        const Row row("Strength");
         int selected = -1;
         for (int i = 0; i < int(std::size(kStrengths)); ++i) {
             if (std::abs(settings.hudLooseness - kStrengths[i].value) < 0.01f) selected = i;
         }
-        ImGui::PushID("strength");
         const int clicked = radios(int(std::size(kStrengths)), selected,
                                    [](int i) { return std::string(kStrengths[i].label); }, kAll);
-        ImGui::PopID();
         if (clicked >= 0) {
             settings.hudLooseness = kStrengths[clicked].value;
             changed = true;
@@ -324,16 +405,20 @@ void Ui::drawPictureTab(Engine& engine, UiActions& actions) {
         ImGui::EndDisabled();
         if (selected < 0) ImGui::TextDisabled("Your own: %+.2f", double(settings.hudLooseness));
     }
+    ImGui::EndDisabled();
+    ImGui::SeparatorText("Sharpness");
+    drawPictureSize(actions);
     {
         const Setting setting(kUpscaling);
-        ImGui::SeparatorText("Upscaling");
+        ImGui::BeginDisabled(!live_.enlarged);
+        const Row row("Upscaling");
         int selected = 0;
         for (int i = 0; i < int(std::size(kUpscales)); ++i) {
             if (settings.upscale == kUpscales[i].value) selected = i;
         }
         const int clicked = radios(int(std::size(kUpscales)), selected,
-                                   [](int i) { return std::string(kUpscales[i].label); },
-                                   [&](int) { return live_.enlarged; });
+                                   [](int i) { return std::string(kUpscales[i].label); }, kAll);
+        ImGui::EndDisabled();
         if (clicked >= 0) {
             settings.upscale = kUpscales[clicked].value;
             changed = true;
@@ -349,7 +434,8 @@ void Ui::drawPictureTab(Engine& engine, UiActions& actions) {
     {
         const Setting setting(kSharpening);
         // Applied when let go, since each change is timed again.
-        ImGui::SliderFloat(field("Sharpening", 10).c_str(), sharpenEdit_ < 0 ? &settings.sharpen : &sharpenEdit_, 0.0f, 1.0f,
+        const Row row("Sharpening");
+        ImGui::SliderFloat(control("Sharpening", 12).c_str(), sharpenEdit_ < 0 ? &settings.sharpen : &sharpenEdit_, 0.0f, 1.0f,
                            "%.2f", ImGuiSliderFlags_AlwaysClamp);
         if (ImGui::IsItemActive()) {
             if (sharpenEdit_ < 0) sharpenEdit_ = settings.sharpen;
@@ -366,9 +452,13 @@ void Ui::drawPictureTab(Engine& engine, UiActions& actions) {
         compare_ = ImGui::IsItemActive();
         ImGui::EndDisabled();
     }
+    ImGui::SeparatorText("GPU load");
+    drawGpuLoad(settings);
     if (test_.openAll) ImGui::SetNextItemOpen(true);
     if (ImGui::CollapsingHeader("Advanced")) {
+        ImGui::BeginDisabled(!generating);
         drawPrecision(settings, changed);
+        ImGui::EndDisabled();
         if (gpus_.entries.size() > 1) drawGpu(actions);
     }
     if (changed) {
@@ -382,17 +472,24 @@ void Ui::drawDelay(Engine& engine, UiActions& actions) {
     LiveSettings settings = engine.settings();
     {
         const Setting setting(kDelay);
-        ImGui::SeparatorText("Display delay (L)");
+        ImGui::SeparatorText("Delay");
         constexpr int kPresets = int(std::size(kDelays)), kCustom = kPresets + 1;   // Auto comes first
         int selected = settings.autoDelay ? 0 : kCustom;
         for (int i = 0; i < kPresets && !settings.autoDelay && !customDelay_; ++i) {
             if (std::abs(settings.lookaheadMs - kDelays[i].ms) < 0.5) selected = i + 1;
         }
-        const int clicked = radios(kPresets + 2, selected, [](int i) {
-            return i == 0         ? std::string("Auto")
-                   : i == kCustom ? std::string("Custom")
-                                  : format("%s (%.0f ms)", kDelays[i - 1].label, kDelays[i - 1].ms);
-        }, kAll);
+        int clicked = -1;
+        {
+            const Row row("Display delay (L)");
+            clicked = radios(kPresets + 2, selected, [](int i) {
+                return i == 0         ? std::string("Auto")
+                       : i == kCustom ? std::string("Custom")
+                                      : format("%s (%.0f ms)", kDelays[i - 1].label, kDelays[i - 1].ms);
+            }, kAll);
+            if (settings.autoDelay) {
+                note(kGrey, engine_.delaySettled ? format("Now: %.0f ms", settings.lookaheadMs) : std::string("Measuring..."));
+            }
+        }
         if (clicked >= 0) {
             customDelay_ = clicked == kCustom;   // starts from the delay in use
             settings.autoDelay = clicked == 0;
@@ -402,7 +499,8 @@ void Ui::drawDelay(Engine& engine, UiActions& actions) {
         }
         if (selected == kCustom) {
             float ms = delayEdit_ > 0 ? delayEdit_ : float(settings.lookaheadMs);
-            ImGui::SliderFloat(field("Delay", 10).c_str(), &ms, 20, 100, "%.0f ms");
+            const Row row("Custom delay");
+            ImGui::SliderFloat(control("Custom delay", 12).c_str(), &ms, 20, 100, "%.0f ms");
             // Applied when let go: every change makes the picture and the sound jump.
             if (ImGui::IsItemActive()) delayEdit_ = std::round(ms);
             if (ImGui::IsItemDeactivatedAfterEdit() && delayEdit_ > 0) {
@@ -412,9 +510,6 @@ void Ui::drawDelay(Engine& engine, UiActions& actions) {
             }
             if (!ImGui::IsItemActive()) delayEdit_ = 0;
         }
-        if (settings.autoDelay) {
-            note(kGrey, engine_.delaySettled ? format("Auto: %.0f ms", settings.lookaheadMs) : std::string("Auto: measuring..."));
-        }
         const OutputCost cost = currentCost(engine_);
         if (cost.known && cost.budget.latencyMs < cost.budget.throughputMs && cost.headroom99 < 0) {
             const bool longer = !settings.autoDelay && settings.lookaheadMs < kDelays[2].ms - 1;
@@ -423,12 +518,24 @@ void Ui::drawDelay(Engine& engine, UiActions& actions) {
                                 : std::string("Too short for this GPU. Try a lower motion detail."));
         }
     }
-    note(kGrey, format(engine_.capturing ? "The picture is now %.0f ms behind the console."
-                                         : "The picture is now %.0f ms behind the video.",
+    {
+        const Setting setting(kSoftLanding);
+        const bool usable = settings.rife && settings.outputMultiple == 1;
+        ImGui::BeginDisabled(!usable);
+        if (ImGui::Checkbox("Soft landing for dropped frames", &settings.softLanding)) {
+            engine.setSettings(settings);
+            actions.configChanged = true;
+        }
+        ImGui::EndDisabled();
+        if (!usable) note(kGrey, settings.rife ? "Not used at 120 fps." : "Needs RIFE frame generation.");
+    }
+    note(kGrey, format(engine_.capturing ? "The picture is now %.0f ms behind, plus the capture card's and the screen's own delay."
+                                         : "The picture is now %.0f ms behind the video, plus the screen's own delay.",
                        latencyShown_ + engine_.deliveryMs));
 }
 
 void Ui::drawDisplayTab(Engine* engine, bool fullscreen, UiActions& actions) {
+    ImGui::SeparatorText("Window");
     if (ImGui::Button(fullscreen ? "Windowed (F11)" : "Fullscreen (F11)")) actions.toggleFullscreen = true;
 #ifdef __APPLE__
     // macOS needs a window's picture about a refresh earlier.
@@ -437,7 +544,8 @@ void Ui::drawDisplayTab(Engine* engine, bool fullscreen, UiActions& actions) {
     {
         const Setting setting(kScale);
         float percent = 100 * (scaleEdit_ > 0 ? scaleEdit_ : scale());
-        ImGui::SliderFloat(field("UI scale", 10).c_str(), &percent, 75, 300, "%.0f%%", ImGuiSliderFlags_AlwaysClamp);
+        const Row row("Menu size");
+        ImGui::SliderFloat(control("Menu size", 12).c_str(), &percent, 75, 300, "%.0f%%", ImGuiSliderFlags_AlwaysClamp);
         if (ImGui::IsItemActive()) {
             // Applied when let go, or the slider would move under the pointer.
             scaleEdit_ = std::round(percent / 5) * 0.05f;
@@ -446,8 +554,8 @@ void Ui::drawDisplayTab(Engine* engine, bool fullscreen, UiActions& actions) {
             scaleEdit_ = 0;
             actions.configChanged = true;
         }
-        sameLineIfFits(buttonWidth("Automatic"));
-        if (ImGui::Button("Automatic")) {
+        sameLineIfFits(buttonWidth("Auto"));
+        if (ImGui::Button("Auto")) {
             config_.scale = 0;
             actions.configChanged = true;
         }
@@ -464,9 +572,7 @@ void Ui::drawDisplayTab(Engine* engine, bool fullscreen, UiActions& actions) {
     if (test_.openAll) ImGui::SetNextItemOpen(true);
     if (!ImGui::CollapsingHeader("Advanced")) return;
     const Setting setting(kSync);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Sync");
-    sameLineIfFits(toggleWidth("Auto"));
+    const Row row("Sync");
     static constexpr SyncMode kModes[] = {SyncMode::Auto, SyncMode::Refresh, SyncMode::Vrr};
     static const char* const kNames[] = {"Auto", "Every refresh", "VRR"};
     const int selected = int(std::find(std::begin(kModes), std::end(kModes), config_.sync) - std::begin(kModes));
@@ -478,24 +584,42 @@ void Ui::drawDisplayTab(Engine* engine, bool fullscreen, UiActions& actions) {
 }
 
 void Ui::drawOverlayTab(UiActions& actions) {
-    ImGui::SeparatorText("Overlay (F1)");
-    static const char* const kLevels[] = {"Off", "Minimal", "Compact", "Detailed"};
-    const int clicked = radios(4, config_.level, [](int i) { return std::string(kLevels[i]); }, kAll);
-    if (clicked >= 0) setLevel(clicked, actions);
-    actions.configChanged |= ImGui::Checkbox("Minimal as a bar along the edge", &config_.bar);
-    static const char* const kCorners[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
-    if (combo(field("Corner", 10), kCorners[config_.corner])) {
-        for (int i = 0; i < 4; ++i) {
-            if (ImGui::Selectable(kCorners[i], config_.corner == i)) {
-                config_.corner = i;
-                actions.configChanged = true;
-            }
-        }
-        ImGui::EndCombo();
+    {
+        const Setting setting(kLevel);
+        const Row row("Overlay (F1)");
+        static const char* const kLevels[] = {"Off", "Minimal", "Compact", "Detailed"};
+        const int clicked = radios(4, config_.level, [](int i) { return std::string(kLevels[i]); }, kAll);
+        if (clicked >= 0) setLevel(clicked, actions);
     }
-    ImGui::SliderFloat(field("Opacity", 10).c_str(), &config_.opacity, 0.2f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    actions.configChanged |= ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::SliderFloat(field("Hide controls after", 10).c_str(), &config_.autoHideSec, 1.0f, 30.0f, "%.0f s",
+    {
+        const Setting setting(kBar);
+        ImGui::BeginDisabled(config_.level != 1);
+        actions.configChanged |= ImGui::Checkbox("Minimal as a bar along the edge", &config_.bar);
+        ImGui::EndDisabled();
+    }
+    {
+        const Setting setting(kCorner);
+        const Row row("Corner");
+        static const char* const kCorners[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
+        if (combo(control("Corner", 12), kCorners[config_.corner])) {
+            for (int i = 0; i < 4; ++i) {
+                if (ImGui::Selectable(kCorners[i], config_.corner == i)) {
+                    config_.corner = i;
+                    actions.configChanged = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+    {
+        const Setting setting(kOpacity);
+        const Row row("Opacity");
+        ImGui::SliderFloat(control("Opacity", 12).c_str(), &config_.opacity, 0.2f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        actions.configChanged |= ImGui::IsItemDeactivatedAfterEdit();
+    }
+    const Setting setting(kHide);
+    const Row row("Hide buttons after");
+    ImGui::SliderFloat(control("Hide buttons after", 12).c_str(), &config_.autoHideSec, 1.0f, 30.0f, "%.0f s",
                        ImGuiSliderFlags_AlwaysClamp);
     actions.configChanged |= ImGui::IsItemDeactivatedAfterEdit();
 }
@@ -528,14 +652,17 @@ void Ui::drawInputTab(Engine& engine, UiActions& actions) {
             names.push_back(device.name);
             if (device.name == card.device) current = &device;
         }
-        nameCombo("Card", input.capture.device, {{"Automatic", ""}}, names);
+        {
+            const Setting setting(kDevice);
+            nameCombo("Device", input.capture.device, {{"Auto", ""}}, names);
+        }
         {
             const Setting setting(kMode);
             std::vector<std::string> modes;
             if (current) {
                 for (const CaptureMode& mode : current->modes) modes.push_back(mode.name());
             }
-            nameCombo("Mode", input.capture.mode, {{"Automatic", ""}}, modes);
+            nameCombo("Mode", input.capture.mode, {{"Auto", ""}}, modes);
         }
     } else {
         ImGui::SeparatorText("Video file");
@@ -544,24 +671,32 @@ void Ui::drawInputTab(Engine& engine, UiActions& actions) {
     ImGui::SeparatorText("Sound");
     if (live_.capturing) {
         const Setting setting(kSoundInput);
-        nameCombo("From", input.sound.input, {{"Automatic", ""}, {"None", "none"}}, devices_.inputs);
+        nameCombo("From", input.sound.input, {{"Auto", ""}, {"None", "none"}}, devices_.inputs);
     }
-    nameCombo("To", input.sound.output, {{"The system's choice", ""}}, devices_.outputs);
+    {
+        const Setting setting(kSoundOutput);
+        nameCombo("To", input.sound.output, {{"Auto", ""}}, devices_.outputs);
+    }
     if (!sound_.problem.empty()) {
         note(kAmber, "No sound: " + sound_.problem);
         if (!sound_.page.empty() && ImGui::Button("Open the system's settings")) SDL_OpenURL(sound_.page.c_str());
     }
     else if (!sound_.playing) note(kGrey, live_.capturing ? "No sound yet" : "This file has no sound");
-    float percent = input.sound.volume * 100;
-    if (ImGui::SliderFloat(field("Volume", 10).c_str(), &percent, 0, 100, "%.0f%%", ImGuiSliderFlags_AlwaysClamp)) {
-        input.sound.volume = percent / 100;
+    {
+        const Setting setting(kVolume);
+        const Row row("Volume");
+        float percent = input.sound.volume * 100;
+        if (ImGui::SliderFloat(control("Volume", 12).c_str(), &percent, 0, 100, "%.0f%%", ImGuiSliderFlags_AlwaysClamp)) {
+            input.sound.volume = percent / 100;
+        }
+        sameLineIfFits(toggleWidth("Mute (M)"));
+        ImGui::Checkbox("Mute (M)", &input.sound.mute);
     }
-    sameLineIfFits(toggleWidth("Mute (M)"));
-    ImGui::Checkbox("Mute (M)", &input.sound.mute);
     {
         const Setting setting(kOffset);
+        const Row row("Audio offset");
         float offset = offsetEdit_.value_or(float(input.sound.offsetMs));
-        ImGui::SliderFloat(field("Audio offset", 10).c_str(), &offset, -200, 200, "%+.0f ms", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderFloat(control("Audio offset", 12).c_str(), &offset, -200, 200, "%+.0f ms", ImGuiSliderFlags_AlwaysClamp);
         if (ImGui::IsItemActive()) {
             offsetEdit_ = offset;   // applied when let go, since each change makes the sound jump
         } else if (offsetEdit_) {
@@ -797,7 +932,7 @@ UiActions Ui::drawSettings(Engine* engine, bool fullscreen) {
     // Wide enough for the tab bar, and tall enough for the longest tab, but never larger than the screen.
     float tabs = 2 * style.WindowPadding.x;
     for (const char* tab : kTabs) tabs += buttonWidth(tab) + style.ItemInnerSpacing.x;
-    const ImVec2 size(std::min(std::max(ImGui::GetFontSize() * 27, tabs), room.x),
+    const ImVec2 size(std::min(std::max(ImGui::GetFontSize() * 31, tabs), room.x),
                       std::min(ImGui::GetFontSize() * 42, room.y));
     // On the side away from the overlay, and always on screen.
     const bool overlayRight = config_.corner & 1;
@@ -858,7 +993,11 @@ UiActions Ui::drawSettings(Engine* engine, bool fullscreen) {
         ImGui::SetCursorPosY(top + help - style.ItemSpacing.y);
     }
     ImGui::Separator();
-    if (ImGui::Button("Reset to defaults")) {
+    const bool sure = hostSeconds() - resetAskedAt_ < 4;
+    const bool reset = ImGui::Button(sure ? "Click again to reset###reset" : "Reset all settings###reset");
+    if (reset && !sure) resetAskedAt_ = hostSeconds();
+    if (reset && sure) {
+        resetAskedAt_ = -1e9;
         if (engine) engine->setSettings(defaults_);
         config_ = UiConfig{};
         input_ = InputConfig{};

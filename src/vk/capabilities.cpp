@@ -163,9 +163,9 @@ CapabilityReport checkCapabilities(VkPhysicalDevice device, const CapabilityNeed
         const bool met = hasExtension(extensions, name);
         add({"Extension", name, met, needed, met ? "yes" : "no", "yes", usedBy, fallback, false});
     };
-    extension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, needs.directNvenc, "direct NVENC (CUDA interop)",
+    extension(kSharedMemoryExtension, needs.directNvenc, "direct NVENC (CUDA interop)",
               "otherwise encode through FFmpeg (leave out --gpu-encode)");
-    extension(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME, needs.directNvenc, "direct NVENC (CUDA interop)",
+    extension(kSharedSemaphoreExtension, needs.directNvenc, "direct NVENC (CUDA interop)",
               "otherwise encode through FFmpeg (leave out --gpu-encode)");
     extension(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, false, "HUD native path on AMD and Intel (subgroups of 32)",
               "otherwise the virtual or shared HUD path");
